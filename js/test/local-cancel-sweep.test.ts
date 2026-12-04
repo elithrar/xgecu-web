@@ -84,10 +84,11 @@ const writeOptions = {
 it("sweeps cancellation across observed transfer classes and transaction epochs", async () => {
   const api = await bridge();
   type Frame = { group: string; active: boolean; end: boolean };
-  async function run(interrupt?: number) {
+  async function run(interrupt?: number, failCleanup = false) {
     const fake = t48();
     const controller = new AbortController();
     const frames: Frame[] = [];
+    let cleanupFailures = 0;
     let epoch = 0;
     let active = false;
     const image = new Uint8Array(32768).fill(0x5a);
@@ -100,11 +101,14 @@ it("sweeps cancellation across observed transfer classes and transaction epochs"
       const end = outCommand && command === 4;
       if (end) active = false;
       frames.push({ group: [epoch, transfer.direction, transfer.endpoint, command].join("/"), active, end });
+      if (failCleanup && controller.signal.aborted && end) {
+        throw new Error("USB transfer rejected during abort cleanup");
+      }
       if (frames.length === interrupt) controller.abort();
       return result;
-    }, { signal: controller.signal });
+    }, { signal: controller.signal, onCleanupFailure: () => { cleanupFailures++; } });
     const error = await operation.then(() => null, reason => reason.code);
-    return { frames, error };
+    return { frames, error, cleanupFailures };
   }
   const { frames, error } = await run();
   expect(error).toBeNull();
@@ -122,6 +126,13 @@ it("sweeps cancellation across observed transfer classes and transaction epochs"
     const tail = attempt.frames.slice(count);
     expect(tail.length).toBe(frames[count-1]!.active ? 1 : 0);
     expect(tail.every(f => f.end && !f.active)).toBe(true);
+    expect(attempt.cleanupFailures).toBe(0);
+    if (selected.has(count) && frames[count-1]!.active) {
+      const fault = await run(count, true);
+      expect(fault.frames.slice(count)).toEqual(tail);
+      expect(fault.error).toBe("WebUSBLifecycleFailed");
+      expect(fault.cleanupFailures).toBe(1);
+    }
   }
-  process.stderr.write(JSON.stringify({ totalTransfers: frames.length, uniqueStates: indices.size, edgeSamples: selected.size }) + "\n");
+  process.stderr.write(JSON.stringify({ totalTransfers: frames.length, uniqueStates: indices.size, edgeSamples: selected.size, failedEndSamples: Array.from(selected).filter(n => frames[n-1]!.active).length }) + "\n");
 });
