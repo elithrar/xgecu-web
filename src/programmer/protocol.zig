@@ -209,6 +209,11 @@ test "SPI autodetect requires an eight- or sixteen-pin package before sending" {
         try std.testing.expectEqual(@as(usize, 0), fake.send_calls);
 
         for ([_]u8{ 8, 16 }, 0..) |pins, selector| {
+            if (backend == t56) {
+                try std.testing.expectError(error.AlgorithmUnavailable, backend.spiAutodetect(fake.transport(), pins));
+                try std.testing.expectEqual(@as(usize, 0), fake.send_calls);
+                continue;
+            }
             fake.sent.clearRetainingCapacity();
             try std.testing.expectEqual(@as(u32, 0xef4018), try backend.spiAutodetect(fake.transport(), pins));
             try std.testing.expectEqualSlices(u8, &.{ 0x37, 0, 0, 0, 0, 0, 0, 0, @intCast(selector), 0 }, fake.sent.items);
