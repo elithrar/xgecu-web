@@ -119,6 +119,9 @@ const plcc28_adapter = 0x0000003e;
 const plcc32_adapter = 0x0000003f;
 
 pub fn decodeFlags(flags: u32, voltages: u32, chip_info: u32, protocol_id: u32) Flags {
+    // PIC18F and PIC18J have 16-bit config/lock words but 8-bit user IDs.
+    const is_pic18 = chip_info == 0x82 or chip_info == 0x85;
+    const wide_bus = flags & mp_data_bus_width != 0;
     return .{
         .can_erase = flags & mp_erase_mask != 0,
         .has_chip_id = flags & mp_id_mask != 0,
@@ -128,8 +131,8 @@ pub fn decodeFlags(flags: u32, voltages: u32, chip_info: u32, protocol_id: u32) 
         .lock_bit_write_only = flags & mp_lock_bit_write_only != 0,
         .has_calibration = flags & mp_calibration != 0,
         .prog_support = @intCast((flags & mp_supported_programming) >> 20),
-        .word_size = if (flags & mp_data_bus_width != 0) 2 else 1,
-        .data_org = if (flags & mp_data_bus_width != 0) 1 else 0,
+        .word_size = if (is_pic18 or wide_bus) 2 else 1,
+        .data_org = @intFromBool(!is_pic18 and wide_bus),
         .can_adjust_vpp = chip_info == mp_voltages2,
         .can_adjust_vcc = chip_info == mp_voltages1,
         .can_adjust_clock = false,
@@ -222,4 +225,14 @@ test "decode voltages and package details" {
     try std.testing.expectEqual(@as(u8, 28), pkg.pin_count);
     try std.testing.expectEqual(@as(u8, 7), pkg.icsp);
     try std.testing.expect(!pkg.plcc);
+}
+
+test "PIC18 config and lock words are 16-bit with 8-bit user IDs" {
+    for ([_]u32{ 0x82, 0x85 }) |chip_info| {
+        for ([_]u32{ 0, mp_data_bus_width }) |width_flag| {
+            const flags = decodeFlags(width_flag, 0, chip_info, 0);
+            try std.testing.expectEqual(@as(u8, 2), flags.word_size);
+            try std.testing.expectEqual(@as(u8, 0), flags.data_org);
+        }
+    }
 }
