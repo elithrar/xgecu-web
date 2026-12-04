@@ -39,6 +39,7 @@ function i(e) {
 		case 27: return "ProtectionUnsupported";
 		case 28: return "InvalidAlgorithm";
 		case 29: return "VerifyRequired";
+		case 30: return "InvalidInput";
 		default: return "Unknown";
 	}
 }
@@ -69,11 +70,11 @@ function s(t) {
 	};
 }
 async function c(t, n) {
-	let r = await f(d(u(l(t, n.programmer === "t56" ? "algorithms_T56" : "algorithms_T76"), n.name)), n.programmer === "t76" ? n.size * 2 + a : n.size);
-	ee(r);
-	let i = n.programmer === "t56" ? te(r) : ne(r);
+	let r = await ee(d(u(l(t, n.programmer === "t56" ? "algorithms_T56" : "algorithms_T76"), n.name)), n.programmer === "t76" ? n.size * 2 + a : n.size);
+	te(r);
+	let i = n.programmer === "t56" ? ne(r) : re(r);
 	if (i.byteLength !== n.size) throw new e(`${n.programmer.toUpperCase()} ${n.name} decoded to ${i.byteLength} bytes; the catalog requires ${n.size}.`, "InvalidAlgorithm");
-	if (await re(i) !== n.sha256.toLowerCase()) throw new e(`${n.programmer.toUpperCase()} ${n.name} does not match the catalog digest.`, "InvalidAlgorithm");
+	if (await ie(i) !== n.sha256.toLowerCase()) throw new e(`${n.programmer.toUpperCase()} ${n.name} does not match the catalog digest.`, "InvalidAlgorithm");
 	return i;
 }
 function l(t, n) {
@@ -95,10 +96,10 @@ function d(t) {
 		throw new e("The algorithm payload is not valid base64.", "InvalidAlgorithm", t);
 	}
 }
-async function f(t, n) {
+async function ee(t, n) {
 	if (typeof DecompressionStream > "u") throw new e("This browser cannot decompress algorithm.xml payloads.", "InvalidAlgorithm");
 	try {
-		let r = new Blob([oe(t)]).stream().pipeThrough(new DecompressionStream("gzip")).getReader(), i = [], a = 0;
+		let r = new Blob([se(t)]).stream().pipeThrough(new DecompressionStream("gzip")).getReader(), i = [], a = 0;
 		for (;;) {
 			let { done: t, value: o } = await r.read();
 			if (t) break;
@@ -112,58 +113,72 @@ async function f(t, n) {
 		throw t instanceof e ? t : new e("The algorithm payload is not valid gzip data.", "InvalidAlgorithm", t);
 	}
 }
-function ee(t) {
+function te(t) {
 	if (t.byteLength < a) throw new e("The algorithm payload header is truncated.", "InvalidAlgorithm");
-	let n = ae(t, 4), r = 4294967295;
+	let n = oe(t, 4), r = 4294967295;
 	for (let e = a; e < t.byteLength; e += 1) {
 		r = (r ^ t[e]) >>> 0;
 		for (let e = 0; e < 8; e += 1) r = (r >>> 1 ^ (r & 1 ? 3988292384 : 0)) >>> 0;
 	}
 	if (r !== n) throw new e("The algorithm payload CRC is invalid.", "InvalidAlgorithm");
 }
-function te(e) {
+function ne(e) {
 	let t = o - e.byteLength % o, n = new Uint8Array(e.byteLength + t);
 	return n.set(e), n;
 }
-function ne(t) {
+function re(t) {
 	if (t.byteLength < a) throw new e("The T76 algorithm payload header is truncated.", "InvalidAlgorithm");
-	let n = new Uint8Array(ae(t, 0));
+	let n = new Uint8Array(oe(t, 0));
 	if (n.byteLength === 0) throw new e("The T76 algorithm payload declares an empty bitstream.", "InvalidAlgorithm");
 	let r = a, i = 0;
 	for (; r < t.byteLength;) {
-		r + 2 > t.byteLength && p();
-		let e = ie(t, r);
+		r + 2 > t.byteLength && f();
+		let e = ae(t, r);
 		if (r += 2, e !== 0) {
-			i + 2 > n.byteLength && p(), n[i] = e & 255, n[i + 1] = e >>> 8, i += 2;
+			i + 2 > n.byteLength && f(), n[i] = e & 255, n[i + 1] = e >>> 8, i += 2;
 			continue;
 		}
-		r + 2 > t.byteLength && p();
-		let a = ie(t, r) * 2;
-		r += 2, i + a > n.byteLength && p(), i += a;
+		r + 2 > t.byteLength && f();
+		let a = ae(t, r) * 2;
+		r += 2, i + a > n.byteLength && f(), i += a;
 	}
-	return i !== n.byteLength && i + 1 !== n.byteLength && p(), n;
+	return i !== n.byteLength && i + 1 !== n.byteLength && f(), n;
 }
-function p() {
+function f() {
 	throw new e("The T76 algorithm payload has an invalid run-length encoding.", "InvalidAlgorithm");
 }
-async function re(t) {
+async function ie(t) {
 	if (!globalThis.crypto?.subtle) throw new e("Web Crypto is required to validate algorithm payloads.", "InvalidAlgorithm");
-	let n = new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256", oe(t)));
+	let n = new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256", se(t)));
 	return Array.from(n, (e) => e.toString(16).padStart(2, "0")).join("");
 }
-function ie(e, t) {
+function ae(e, t) {
 	return e[t] | e[t + 1] << 8;
 }
-function ae(e, t) {
+function oe(e, t) {
 	return (e[t] | e[t + 1] << 8 | e[t + 2] << 16 | e[t + 3] << 24) >>> 0;
 }
-function oe(e) {
+function se(e) {
 	let t = new Uint8Array(e.byteLength);
 	return t.set(e), t.buffer;
 }
 //#endregion
+//#region js/src/cancellation.ts
+async function ce(e, t) {
+	if (!t) return e;
+	let n, r = new Promise((e) => {
+		n = e;
+	});
+	t.aborted ? n() : t.addEventListener("abort", n, { once: !0 });
+	try {
+		return await Promise.race([e, r]);
+	} finally {
+		t.removeEventListener("abort", n);
+	}
+}
+//#endregion
 //#region js/src/wasm.ts
-var m = new TextEncoder(), h = new TextDecoder(), se = 1, ce = 5, le = 80, ue = 100, de = 4294967295, fe = 1, pe = class t {
+var p = new TextEncoder(), m = new TextDecoder(), h = 1, le = 5, ue = 80, de = 100, fe = 4294967295, pe = 1, me = class t {
 	exports;
 	operations = /* @__PURE__ */ new Map();
 	constructor(e) {
@@ -180,17 +195,17 @@ var m = new TextEncoder(), h = new TextDecoder(), se = 1, ce = 5, le = 80, ue = 
 		return new t(a.instance.exports);
 	}
 	deviceList(e = {}) {
-		let t = m.encode(e.search ?? ""), n = e.limit ?? (t.byteLength === 0 ? de : ue);
+		let t = p.encode(e.search ?? ""), n = e.limit ?? (t.byteLength === 0 ? fe : de);
 		return this.withBytes(t, (r) => {
 			let i = this.exports.mp_device_list(r, t.byteLength, _(e.programmer ?? "auto"), n);
-			return this.throwIfError(i), JSON.parse(h.decode(this.resultBytes()));
+			return this.throwIfError(i), JSON.parse(m.decode(this.resultBytes()));
 		});
 	}
 	resolveDevice(e, t = "auto") {
-		let n = m.encode(e);
+		let n = p.encode(e);
 		return this.withBytes(n, (e) => {
 			let r = this.exports.mp_device_detail(e, n.byteLength, _(t));
-			return this.throwIfError(r), JSON.parse(h.decode(this.resultBytes()));
+			return this.throwIfError(r), JSON.parse(m.decode(this.resultBytes()));
 		});
 	}
 	programmerFromSystemInfo(t) {
@@ -208,37 +223,37 @@ var m = new TextEncoder(), h = new TextDecoder(), se = 1, ce = 5, le = 80, ue = 
 	async identifyProgrammer(t) {
 		await t({
 			direction: "out",
-			endpoint: se,
-			data: new Uint8Array(ce)
+			endpoint: h,
+			data: new Uint8Array(le)
 		});
 		let n = await t({
 			direction: "in",
-			endpoint: se,
-			length: le
+			endpoint: h,
+			length: ue
 		});
 		if (!(n instanceof Uint8Array)) throw new e("The programmer returned no system info.", "UnsupportedProgrammer");
 		return this.programmerFromSystemInfo(n);
 	}
-	startReadROM(t) {
-		let n = _(t.programmer), r = he(t.memory);
-		g(t.skipIdCheck, "skipIdCheck"), g(t.continueOnIdMismatch, "continueOnIdMismatch");
-		let i = m.encode(t.device), a = this.stableInput(t.t56Algorithm), o = this.stableInput(t.t76Algorithm);
-		return this.withBytes(i, (s) => this.withBytes(a, (c) => this.withBytes(o, (l) => {
-			let u = this.exports.mp_start_read_rom(n, s, i.byteLength, r, +!!t.skipIdCheck, +!!t.continueOnIdMismatch, c, a.byteLength, l, o.byteLength);
-			if (u === 0) throw new e(this.lastError() || "Failed to start readROM operation.");
-			return this.registerOperation(u);
+	startReadROM(e) {
+		let t = _(e.programmer), n = ge(e.memory);
+		g(e.skipIdCheck, "skipIdCheck"), g(e.continueOnIdMismatch, "continueOnIdMismatch");
+		let r = p.encode(e.device), i = this.stableInput(e.t56Algorithm), a = this.stableInput(e.t76Algorithm);
+		return this.withBytes(r, (o) => this.withBytes(i, (s) => this.withBytes(a, (c) => {
+			let l = this.exports.mp_start_read_rom(t, o, r.byteLength, n, +!!e.skipIdCheck, +!!e.continueOnIdMismatch, s, i.byteLength, c, a.byteLength);
+			if (l === 0) throw this.startError("Failed to start readROM operation.");
+			return this.registerOperation(l);
 		})));
 	}
-	startPinCheck(t) {
-		let n = _(t.programmer), r = m.encode(t.device);
-		return this.withBytes(r, (t) => {
-			let i = this.exports.mp_start_pin_check(n, t, r.byteLength);
-			if (i === 0) throw new e(this.lastError() || "Failed to start pin-contact check.", "PinCheckUnavailable");
-			return this.registerOperation(i);
+	startPinCheck(e) {
+		let t = _(e.programmer), n = p.encode(e.device);
+		return this.withBytes(n, (e) => {
+			let r = this.exports.mp_start_pin_check(t, e, n.byteLength);
+			if (r === 0) throw this.startError("Failed to start pin-contact check.", "PinCheckUnavailable");
+			return this.registerOperation(r);
 		});
 	}
 	startWriteROM(t) {
-		let n = _(t.programmer), r = he(t.memory);
+		let n = _(t.programmer), r = ge(t.memory);
 		if (!(t.data instanceof Uint8Array)) throw new e("data must be a Uint8Array.", "InvalidInput");
 		for (let [e, n] of [
 			["erase", t.erase],
@@ -248,12 +263,12 @@ var m = new TextEncoder(), h = new TextDecoder(), se = 1, ce = 5, le = 80, ue = 
 			["unprotectBefore", t.unprotectBefore],
 			["protectAfter", t.protectAfter]
 		]) g(n, e);
-		me(t.eraseNumFuses, "eraseNumFuses"), me(t.erasePld, "erasePld");
-		let i = this.stableInput(t.data), a = m.encode(t.device), o = this.stableInput(t.t56Algorithm), s = this.stableInput(t.t76Algorithm);
-		return this.withBytes(a, (c) => this.withBytes(i, (l) => this.withBytes(o, (u) => this.withBytes(s, (d) => {
-			let f = this.exports.mp_start_write_rom(n, c, a.byteLength, r, l, i.byteLength, +!!t.erase, t.eraseNumFuses, t.erasePld, +!!t.verify, +!!t.skipIdCheck, +!!t.continueOnIdMismatch, +!!t.unprotectBefore, +!!t.protectAfter, u, o.byteLength, d, s.byteLength);
-			if (f === 0) throw new e(this.lastError() || "Failed to start writeROM operation.");
-			return this.registerOperation(f);
+		he(t.eraseNumFuses, "eraseNumFuses"), he(t.erasePld, "erasePld");
+		let i = this.stableInput(t.data), a = p.encode(t.device), o = this.stableInput(t.t56Algorithm), s = this.stableInput(t.t76Algorithm);
+		return this.withBytes(a, (e) => this.withBytes(i, (c) => this.withBytes(o, (l) => this.withBytes(s, (u) => {
+			let d = this.exports.mp_start_write_rom(n, e, a.byteLength, r, c, i.byteLength, +!!t.erase, t.eraseNumFuses, t.erasePld, +!!t.verify, +!!t.skipIdCheck, +!!t.continueOnIdMismatch, +!!t.unprotectBefore, +!!t.protectAfter, l, o.byteLength, u, s.byteLength);
+			if (d === 0) throw this.startError("Failed to start writeROM operation.");
+			return this.registerOperation(d);
 		}))));
 	}
 	disposeOperation(t) {
@@ -273,24 +288,12 @@ var m = new TextEncoder(), h = new TextDecoder(), se = 1, ce = 5, le = 80, ue = 
 			let e = this.operationProgress(a);
 			if (o?.phase === e.phase && o.offset === e.offset && o.total === e.total) return;
 			o = e;
-			let t = r.onProgress(e), n = r.signal;
-			if (!t || !n) {
-				await t;
-				return;
-			}
-			let i, s = new Promise((e) => {
-				i = e;
-			});
-			n.aborted ? i() : n.addEventListener("abort", i, { once: !0 });
-			try {
-				await Promise.race([t, s]);
-			} finally {
-				n.removeEventListener("abort", i);
-			}
+			let t = r.onProgress(e);
+			t && await ce(t, r.signal);
 		};
 		try {
 			for (;;) {
-				if (r.signal?.aborted && ge(this.exports.mp_operation_phase(a)) !== "done") throw new e("Operation aborted.", "OperationAborted");
+				if (r.signal?.aborted && _e(this.exports.mp_operation_phase(a)) !== "done") throw new e("Operation aborted.", "OperationAborted");
 				let t = this.exports.mp_operation_next(a);
 				if (t === 0) return this.throwIfError(this.exports.mp_operation_result(a)), await s(), this.operationResultBytes(a).slice();
 				if (t === 1) {
@@ -329,7 +332,7 @@ var m = new TextEncoder(), h = new TextDecoder(), se = 1, ce = 5, le = 80, ue = 
 				throw this.operationError(a);
 			}
 		} catch (t) {
-			if (this.exports.mp_operation_abort(a), !await this.drainCleanupBestEffort(a, n)) {
+			if (this.exports.mp_operation_abort(a) !== 0 || !await this.drainCleanupBestEffort(a, n)) {
 				try {
 					r.onCleanupFailure?.();
 				} catch {}
@@ -362,28 +365,32 @@ var m = new TextEncoder(), h = new TextDecoder(), se = 1, ce = 5, le = 80, ue = 
 	operationResultBytes(e) {
 		return this.memoryBytes(this.exports.mp_operation_result_ptr(e), this.exports.mp_operation_result_len(e));
 	}
+	startError(t, n = "Unknown") {
+		let r = this.exports.mp_last_error_code?.();
+		return new e(this.lastError() || t, r === void 0 ? n : i(r));
+	}
 	lastError() {
 		let e = this.exports.mp_last_error_ptr(), t = this.exports.mp_last_error_len();
-		return e === 0 || t === 0 ? "" : h.decode(this.memoryBytes(e, t));
+		return e === 0 || t === 0 ? "" : m.decode(this.memoryBytes(e, t));
 	}
 	throwIfError(t) {
 		if (t !== 0) throw new e(this.lastError() || "Wasm call failed.");
 	}
 	operationError(t) {
 		let n = this.exports.mp_operation_error_code(t), r = this.exports.mp_operation_error_ptr(t), a = this.exports.mp_operation_error_len(t);
-		return new e(r === 0 || a === 0 ? this.lastError() || "Wasm operation failed." : h.decode(this.memoryBytes(r, a)), i(n));
+		return new e(r === 0 || a === 0 ? this.lastError() || "Wasm operation failed." : m.decode(this.memoryBytes(r, a)), i(n));
 	}
 	operationProgress(e) {
 		return {
-			phase: ge(this.exports.mp_operation_phase(e)),
+			phase: _e(this.exports.mp_operation_phase(e)),
 			offset: this.exports.mp_operation_offset(e),
 			total: this.exports.mp_operation_total(e)
 		};
 	}
 	registerOperation(t) {
 		if ([...this.operations.values()].some((e) => e.rawHandle === t)) throw new e("Wasm returned an operation handle that is already active.");
-		if (!Number.isSafeInteger(fe)) throw this.exports.mp_operation_destroy(t), new e("Wasm operation token space exhausted.", "InvalidInput");
-		let n = fe++;
+		if (!Number.isSafeInteger(pe)) throw this.exports.mp_operation_destroy(t), new e("Wasm operation token space exhausted.", "InvalidInput");
+		let n = pe++;
 		return this.operations.set(n, {
 			rawHandle: t,
 			state: "ready"
@@ -425,7 +432,7 @@ var m = new TextEncoder(), h = new TextDecoder(), se = 1, ce = 5, le = 80, ue = 
 function g(t, n) {
 	if (typeof t != "boolean") throw new e(`${n} must be a boolean.`, "InvalidInput");
 }
-function me(t, n) {
+function he(t, n) {
 	if (typeof t != "number" || !Number.isInteger(t) || t < 0 || t > 255) throw new e(`${n} must be an integer from 0 to 255.`, "InvalidInput");
 }
 function _(t) {
@@ -437,7 +444,7 @@ function _(t) {
 		default: throw new e("Invalid programmer kind.", "InvalidInput");
 	}
 }
-function he(t) {
+function ge(t) {
 	switch (t) {
 		case "code": return 0;
 		case "data": return 1;
@@ -445,7 +452,7 @@ function he(t) {
 		default: throw new e("Invalid memory kind.", "InvalidInput");
 	}
 }
-function ge(e) {
+function _e(e) {
 	switch (e) {
 		case 1: return "connecting";
 		case 2: return "identifying";
@@ -464,11 +471,11 @@ function ge(e) {
 function v(e, t) {
 	return e === 2 ? ((...e) => e.length >= 2 ? t(e[0], e[1]) : (n) => t(n, e[0])) : e === 3 ? ((...e) => e.length >= 3 ? t(e[0], e[1], e[2]) : (n) => t(n, e[0], e[1])) : e === 4 ? ((...e) => e.length >= 4 ? t(e[0], e[1], e[2], e[3]) : (n) => t(n, e[0], e[1], e[2])) : ((...n) => n.length >= e ? t(...n) : (e) => t(e, ...n));
 }
-var _e = (e) => e instanceof Error ? {
+var ve = (e) => e instanceof Error ? {
 	name: e.name,
 	message: e.message,
 	stack: e.stack
-} : e, ve = class e extends Error {
+} : e, ye = class e extends Error {
 	_tag = "Panic";
 	static is(t) {
 		return t instanceof e;
@@ -485,7 +492,7 @@ var _e = (e) => e instanceof Error ? {
 			_tag: this._tag,
 			name: this.name,
 			message: this.message,
-			cause: _e(this.cause),
+			cause: ve(this.cause),
 			stack: this.stack
 		};
 	}
@@ -493,7 +500,7 @@ var _e = (e) => e instanceof Error ? {
 		return yield* C(this), y("Unreachable: Err yielded in Panic but generator continued", this);
 	}
 }, y = (e, t) => {
-	throw new ve({
+	throw new ye({
 		message: e,
 		cause: t
 	});
@@ -509,7 +516,7 @@ var _e = (e) => e instanceof Error ? {
 	} catch (e) {
 		throw y(t, e);
 	}
-}, ye = class e {
+}, be = class e {
 	status = "ok";
 	constructor(e) {
 		this.value = e;
@@ -568,7 +575,7 @@ var _e = (e) => e instanceof Error ? {
 	*[Symbol.iterator]() {
 		return this.value;
 	}
-}, be = class e {
+}, xe = class e {
 	status = "error";
 	constructor(e) {
 		this.error = e;
@@ -629,13 +636,13 @@ var _e = (e) => e instanceof Error ? {
 	}
 };
 function S(e) {
-	return new ye(e);
+	return new be(e);
 }
-var xe = (e) => e.status === "ok", C = (e) => new be(e), Se = (e) => e.status === "error", Ce = (e) => e instanceof Error ? {
+var Se = (e) => e.status === "ok", C = (e) => new xe(e), Ce = (e) => e.status === "error", we = (e) => e instanceof Error ? {
 	name: e.name,
 	message: e.message,
 	stack: e.stack
-} : e, we = (e) => e instanceof Error && "_tag" in e && typeof e._tag == "string" && "toJSON" in e && typeof e.toJSON == "function", w = (e) => {
+} : e, Te = (e) => e instanceof Error && "_tag" in e && typeof e._tag == "string" && "toJSON" in e && typeof e.toJSON == "function", w = (e) => {
 	class t extends Error {
 		_tag = e;
 		constructor(t) {
@@ -651,12 +658,12 @@ var xe = (e) => e.status === "ok", C = (e) => new be(e), Se = (e) => e.status ==
 				_tag: this._tag,
 				name: this.name,
 				message: this.message,
-				cause: Ce(this.cause),
+				cause: we(this.cause),
 				stack: this.stack
 			};
 		}
 		match(e) {
-			return Te(this, e);
+			return Ee(this, e);
 		}
 		*[Symbol.iterator]() {
 			return yield* C(this), y("Unreachable: Err yielded in TaggedError but generator continued", this);
@@ -667,15 +674,15 @@ var xe = (e) => e.status === "ok", C = (e) => new be(e), Se = (e) => e.status ==
 	}
 	return t;
 };
-w.is = we;
-var Te = v(2, (e, t) => {
+w.is = Te;
+var Ee = v(2, (e, t) => {
 	let n = t[e._tag];
 	try {
 		return n(e);
 	} catch (e) {
 		return y("matchError handler threw", e);
 	}
-}), Ee = class extends w("UnhandledException") {
+}), De = class extends w("UnhandledException") {
 	constructor(e) {
 		let t = e.cause instanceof Error ? `Unhandled exception: ${e.cause.message}` : `Unhandled exception: ${String(e.cause)}`;
 		super({
@@ -691,7 +698,7 @@ var Te = v(2, (e, t) => {
 			issues: e.issues
 		});
 	}
-}, De = class extends w("ResultSerializationError") {
+}, Oe = class extends w("ResultSerializationError") {
 	constructor(e) {
 		super({
 			message: "Failed to serialize Result payload",
@@ -705,12 +712,12 @@ var Te = v(2, (e, t) => {
 	} catch (e) {
 		throw y(t, e);
 	}
-}, Oe = (e, t) => {
+}, ke = (e, t) => {
 	let n = (t) => {
 		if (typeof e == "function") try {
 			return S(e(t));
 		} catch (e) {
-			return C(new Ee({ cause: e }));
+			return C(new De({ cause: e }));
 		}
 		try {
 			return S(e.try(t));
@@ -724,12 +731,12 @@ var Te = v(2, (e, t) => {
 	}, r = t?.retry?.times ?? 0, i = 1, a = n({ attempt: i });
 	for (let e = 0; e < r && a.status === "error"; e++) i++, a = n({ attempt: i });
 	return a;
-}, ke = async (e, t) => {
+}, Ae = async (e, t) => {
 	let n = async (t) => {
 		if (typeof e == "function") try {
 			return S(await e(t));
 		} catch (e) {
-			return C(new Ee({ cause: e }));
+			return C(new De({ cause: e }));
 		}
 		try {
 			return S(await e.try(t));
@@ -786,11 +793,11 @@ var Te = v(2, (e, t) => {
 		}, u = await n(l);
 	}
 	return u;
-}, Ae = v(2, (e, t) => e.map(t)), je = v(2, (e, t) => e.mapError(t)), Me = v(2, (e, t) => e.tryRecover(t)), Ne = v(2, (e, t) => e.andThen(t)), Pe = v(2, (e, t) => e.tryRecoverAsync(t)), Fe = v(2, (e, t) => e.andThenAsync(t)), Ie = v(2, (e, t) => e.match(t)), Le = v(2, (e, t) => e.tap(t)), Re = v(2, (e, t) => e.tapAsync(t)), ze = v(2, (e, t) => e.tapError(t)), Be = v(2, (e, t) => e.tapErrorAsync(t)), Ve = v(2, (e, t) => e.tapBoth(t)), He = v(2, (e, t) => e.tapBothAsync(t)), Ue = (e, t) => e.unwrap(t);
+}, je = v(2, (e, t) => e.map(t)), Me = v(2, (e, t) => e.mapError(t)), Ne = v(2, (e, t) => e.tryRecover(t)), Pe = v(2, (e, t) => e.andThen(t)), Fe = v(2, (e, t) => e.tryRecoverAsync(t)), Ie = v(2, (e, t) => e.andThenAsync(t)), Le = v(2, (e, t) => e.match(t)), Re = v(2, (e, t) => e.tap(t)), ze = v(2, (e, t) => e.tapAsync(t)), Be = v(2, (e, t) => e.tapError(t)), Ve = v(2, (e, t) => e.tapErrorAsync(t)), He = v(2, (e, t) => e.tapBoth(t)), Ue = v(2, (e, t) => e.tapBothAsync(t)), We = (e, t) => e.unwrap(t);
 function D(e) {
 	if (!(typeof e == "object" && e && "status" in e && (e.status === "ok" || e.status === "error"))) return y("Result.gen body must return Result.ok() or Result.err(), got: " + (e === null ? "null" : typeof e == "object" ? JSON.stringify(e) : String(e)));
 }
-var We = v(2, (e, t) => e.unwrapOr(t)), Ge = ((e, t) => {
+var Ge = v(2, (e, t) => e.unwrapOr(t)), Ke = ((e, t) => {
 	let n = e.call(t);
 	if (Symbol.asyncIterator in n) return (async () => {
 		let e = n, t;
@@ -819,24 +826,24 @@ var We = v(2, (e, t) => e.unwrapOr(t)), Ge = ((e, t) => {
 	}
 	return i.value;
 });
-async function* Ke(e) {
+async function* qe(e) {
 	return yield* await e;
 }
-function qe(e) {
+function Je(e) {
 	return typeof e == "object" && !!e && "status" in e && (e.status === "ok" || e.status === "error");
 }
-var O = (e) => typeof e == "object" && !!e && "then" in e && typeof e.then == "function", k = (e, t) => E(e, t), Je = (e, t, n) => O(e) ? Promise.resolve(e).catch((e) => {
+var O = (e) => typeof e == "object" && !!e && "then" in e && typeof e.then == "function", k = (e, t) => E(e, t), Ye = (e, t, n) => O(e) ? Promise.resolve(e).catch((e) => {
 	throw y(t, e);
-}).then(n) : n(e), Ye = (e, t) => "issues" in e && e.issues ? C(t(e.issues)) : S(e.value), Xe = (e, t) => Je(k(() => e["~standard"].validate(t), "Result.codec serialize schema threw"), "Result.codec serialize schema threw", (e) => Ye(e, (e) => new De({
+}).then(n) : n(e), Xe = (e, t) => "issues" in e && e.issues ? C(t(e.issues)) : S(e.value), Ze = (e, t) => Ye(k(() => e["~standard"].validate(t), "Result.codec serialize schema threw"), "Result.codec serialize schema threw", (e) => Xe(e, (e) => new Oe({
 	value: t,
 	issues: e
-}))), Ze = (e, t) => Je(k(() => e["~standard"].validate(t), "Result.codec deserialize schema threw"), "Result.codec deserialize schema threw", (e) => Ye(e, (e) => new T({
+}))), Qe = (e, t) => Ye(k(() => e["~standard"].validate(t), "Result.codec deserialize schema threw"), "Result.codec deserialize schema threw", (e) => Xe(e, (e) => new T({
 	value: t,
 	issues: e
-}))), Qe = (e, t) => O(e) ? Promise.resolve(e).then((e) => e.unwrap(t)) : e.unwrap(t), $e = (e) => {
+}))), $e = (e, t) => O(e) ? Promise.resolve(e).then((e) => e.unwrap(t)) : e.unwrap(t), et = (e) => {
 	let t = (e) => e.status === "ok" ? S(e.value) : T.is(e.error) ? e.unwrap("Result.codec deserializeUnsafe failed") : C(e.error);
 	return O(e) ? Promise.resolve(e).then(t) : t(e);
-}, et = (e) => {
+}, tt = (e) => {
 	let t = (e) => e.status === "error" ? C(e.error) : S({
 		status: "ok",
 		value: e.value
@@ -846,27 +853,27 @@ var O = (e) => typeof e == "object" && !!e && "then" in e && typeof e.then == "f
 	});
 	function r(r) {
 		if (r.status === "ok") {
-			let n = Xe(e.serialize.ok, r.value);
+			let n = Ze(e.serialize.ok, r.value);
 			return O(n) ? Promise.resolve(n).then(t) : t(n);
 		}
-		let i = Xe(e.serialize.err, r.error);
+		let i = Ze(e.serialize.err, r.error);
 		return O(i) ? Promise.resolve(i).then(n) : n(i);
 	}
 	let i = (e) => e.status === "error" ? C(e.error) : S(e.value), a = (e) => e.status === "error" ? C(e.error) : C(e.value);
 	function o(t) {
-		if (!qe(t)) return C(new T({ value: t }));
+		if (!Je(t)) return C(new T({ value: t }));
 		if (t.status === "ok") {
-			let n = Ze(e.deserialize.ok, t.value);
+			let n = Qe(e.deserialize.ok, t.value);
 			return O(n) ? Promise.resolve(n).then(i) : i(n);
 		}
-		let n = Ze(e.deserialize.err, t.error);
+		let n = Qe(e.deserialize.err, t.error);
 		return O(n) ? Promise.resolve(n).then(a) : a(n);
 	}
 	function s(e) {
-		return Qe(r(e), "Result.codec serializeUnsafe failed");
+		return $e(r(e), "Result.codec serializeUnsafe failed");
 	}
 	function c(e) {
-		return $e(o(e));
+		return et(o(e));
 	}
 	return {
 		serialize: r,
@@ -874,52 +881,52 @@ var O = (e) => typeof e == "object" && !!e && "then" in e && typeof e.then == "f
 		deserialize: o,
 		deserializeUnsafe: c
 	};
-}, tt = async (e, t) => {
+}, nt = async (e, t) => {
 	try {
 		return await Promise.all(e);
 	} catch (e) {
 		return y(t, e);
 	}
-}, nt = (e) => {
+}, rt = (e) => {
 	let t = [];
 	for (let n of e) {
 		if (n.status === "error") return n;
 		t.push(n.value);
 	}
 	return S(t);
-}, rt = async (e) => nt(await tt(e, "Result.allAsync input promise rejected")), it = (e) => {
+}, it = async (e) => rt(await nt(e, "Result.allAsync input promise rejected")), at = (e) => {
 	let t = [], n = [];
 	for (let r of e) r.status === "ok" ? t.push(r.value) : n.push(r.error);
 	return [t, n];
-}, at = {
+}, ot = {
 	ok: S,
-	isOk: xe,
+	isOk: Se,
 	err: C,
-	isError: Se,
-	try: Oe,
-	tryPromise: ke,
-	map: Ae,
-	mapError: je,
-	tryRecover: Me,
-	andThen: Ne,
-	tryRecoverAsync: Pe,
-	andThenAsync: Fe,
-	match: Ie,
-	tap: Le,
-	tapAsync: Re,
-	tapError: ze,
-	tapErrorAsync: Be,
-	tapBoth: Ve,
-	tapBothAsync: He,
-	unwrap: Ue,
-	unwrapOr: We,
-	gen: Ge,
-	await: Ke,
-	codec: et,
-	all: nt,
-	allAsync: rt,
-	partition: it,
-	partitionAsync: async (e) => it(await tt(e, "Result.partitionAsync input promise rejected")),
+	isError: Ce,
+	try: ke,
+	tryPromise: Ae,
+	map: je,
+	mapError: Me,
+	tryRecover: Ne,
+	andThen: Pe,
+	tryRecoverAsync: Fe,
+	andThenAsync: Ie,
+	match: Le,
+	tap: Re,
+	tapAsync: ze,
+	tapError: Be,
+	tapErrorAsync: Ve,
+	tapBoth: He,
+	tapBothAsync: Ue,
+	unwrap: We,
+	unwrapOr: Ge,
+	gen: Ke,
+	await: qe,
+	codec: tt,
+	all: rt,
+	allAsync: it,
+	partition: at,
+	partitionAsync: async (e) => at(await nt(e, "Result.partitionAsync input promise rejected")),
 	flatten: (e) => e.status === "ok" ? e.value : e
 }, A = 42086, j = 2643, M = 6790, N = 0, P = 1, F = /* @__PURE__ */ new WeakMap(), I = class {
 	device;
@@ -947,7 +954,7 @@ var O = (e) => typeof e == "object" && !!e && "then" in e && typeof e.then == "f
 		return U(this.device.serialNumber);
 	}
 	get isClosed() {
-		return this.closed || this.state !== F.get(this.device) || ht(this.device, this.state);
+		return this.closed || this.state !== F.get(this.device) || gt(this.device, this.state);
 	}
 	async close() {
 		if (!this.isClosed) {
@@ -971,7 +978,7 @@ var O = (e) => typeof e == "object" && !!e && "then" in e && typeof e.then == "f
 			}
 		}
 	}
-}, ot = class {
+}, st = class {
 	wasm;
 	usb;
 	algorithmProvider;
@@ -979,17 +986,17 @@ var O = (e) => typeof e == "object" && !!e && "then" in e && typeof e.then == "f
 		this.wasm = e, this.usb = t, this.algorithmProvider = n;
 	}
 	deviceList(e = {}) {
-		return Q(Ot(() => this.wasm.deviceList(e)));
+		return Q(kt(() => this.wasm.deviceList(e)));
 	}
 	resolveDevice(e, t = "auto") {
-		return Q(Ot(() => this.wasm.resolveDevice(e, t)));
+		return Q(kt(() => this.wasm.resolveDevice(e, t)));
 	}
 	async getProgrammers() {
-		return Q(await Z(async () => (await (this.usb ?? gt()).getDevices()).filter(H).map(_t)));
+		return Q(await Z(async () => (await (this.usb ?? _t()).getDevices()).filter(H).map(vt)));
 	}
 	async requestProgrammer() {
 		return Q(await Z(async () => {
-			let t = await (this.usb ?? gt()).requestDevice({ filters: [{
+			let t = await (this.usb ?? _t()).requestDevice({ filters: [{
 				vendorId: A,
 				productId: j
 			}, {
@@ -997,13 +1004,13 @@ var O = (e) => typeof e == "object" && !!e && "then" in e && typeof e.then == "f
 				productId: M
 			}] });
 			if (!H(t)) throw new e("Selected USB device is not a supported T48/T56/T76 programmer.", "UnsupportedProgrammer");
-			return await z(t), mt(t);
+			return await z(t), ht(t);
 		}));
 	}
 	async connectProgrammer(t) {
 		return Q(await Z(async () => {
 			if (!H(t)) throw new e("USB device is not a supported T48/T56/T76 programmer.", "UnsupportedProgrammer");
-			return await z(t), mt(t);
+			return await z(t), ht(t);
 		}));
 	}
 	async identifyProgrammer(t) {
@@ -1017,7 +1024,7 @@ var O = (e) => typeof e == "object" && !!e && "then" in e && typeof e.then == "f
 		});
 	}
 	async readROM(t) {
-		q(t.programmer), wt(t), X(t.signal);
+		q(t.programmer), Tt(t), X(t.signal);
 		let n = {
 			programmer: t.programmer,
 			programmerKind: t.programmerKind ?? "auto",
@@ -1031,13 +1038,13 @@ var O = (e) => typeof e == "object" && !!e && "then" in e && typeof e.then == "f
 		return G(r, async () => {
 			let t = this.wasm.resolveDevice(n.device, n.programmerKind);
 			if (!t) throw new e("Device not found or unsupported by requested programmer.", "DeviceNotFound");
-			let i = bt(t, n.memory);
+			let i = W(t, n.memory);
 			if (i === 0) throw new e("Selected memory region is empty.", "EmptyMemoryRegion");
 			await R(r), X(n.signal);
-			let a = await xt(this.wasm, r, n.programmerKind, this.algorithmProvider);
+			let a = await St(this.wasm, r, n.programmerKind, this.algorithmProvider);
 			X(n.signal);
-			let o = await W(this.algorithmProvider, t, a), s = this.wasm.startReadROM({
-				programmer: ft(r, n.programmerKind, "read"),
+			let o = await xt(this.algorithmProvider, t, a, n.signal), s = this.wasm.startReadROM({
+				programmer: pt(r, n.programmerKind, "read"),
 				device: n.device,
 				memory: n.memory,
 				skipIdCheck: n.skipIdCheck,
@@ -1058,27 +1065,27 @@ var O = (e) => typeof e == "object" && !!e && "then" in e && typeof e.then == "f
 	async checkPinContacts(t) {
 		q(t.programmer);
 		let { device: n, signal: r } = t;
-		Ct(n), J(t.programmerKind, ["auto", "t48"], "programmerKind"), X(r);
+		wt(n), J(t.programmerKind, ["auto", "t48"], "programmerKind"), X(r);
 		let i = t.programmerKind ?? "auto", a = t.programmer.device;
 		return G(a, async () => {
 			let t = this.wasm.resolveDevice(n, i);
 			if (!t) throw new e("Device not found or unsupported by requested programmer.", "DeviceNotFound");
 			if (!t.supportsPinCheck) throw new e("Pin-contact checking is unavailable for this device and programmer.", "PinCheckUnavailable");
 			await R(a);
-			let o = dt(a, i);
+			let o = ft(a, i);
 			if (o !== "auto" && o !== "t48") throw new e("Pin-contact checking requires a T48.", "PinCheckUnavailable");
 			let s = this.wasm.startPinCheck({
 				programmer: o,
 				device: n
 			});
-			return vt(await this.wasm.runOperation(s, (e) => L(a, e), {
+			return yt(await this.wasm.runOperation(s, (e) => L(a, e), {
 				signal: r,
 				onCleanupFailure: () => K(a)
 			}));
 		});
 	}
 	async writeROM(t) {
-		q(t.programmer), Tt(t), X(t.signal);
+		q(t.programmer), Et(t), X(t.signal);
 		let n = {
 			programmer: t.programmer,
 			programmerKind: t.programmerKind ?? "auto",
@@ -1101,7 +1108,7 @@ var O = (e) => typeof e == "object" && !!e && "then" in e && typeof e.then == "f
 		return G(r, async () => {
 			let t = this.wasm.resolveDevice(n.device, n.programmerKind);
 			if (!t) throw new e("Device not found or unsupported by requested programmer.", "DeviceNotFound");
-			let i = bt(t, n.memory);
+			let i = W(t, n.memory);
 			if (i === 0) throw new e("Selected memory region is empty.", "EmptyMemoryRegion");
 			if (n.data.byteLength > i) throw new e("writeROM data is larger than the selected memory region.", "InputTooLarge");
 			if (n.erase && n.memory !== "code") throw new e("Erase writes are restricted to full code-memory images because erase scope is device-specific.", "InvalidInput");
@@ -1110,10 +1117,10 @@ var O = (e) => typeof e == "object" && !!e && "then" in e && typeof e.then == "f
 			if (n.unprotectBefore && !t.supportsUnprotect) throw new e("The selected device does not support disabling protection before programming.", "ProtectionUnsupported");
 			if (n.protectAfter && !t.supportsProtect) throw new e("The selected device does not support enabling protection after programming.", "ProtectionUnsupported");
 			await R(r), X(n.signal);
-			let a = await xt(this.wasm, r, n.programmerKind, this.algorithmProvider);
+			let a = await St(this.wasm, r, n.programmerKind, this.algorithmProvider);
 			X(n.signal);
-			let o = await W(this.algorithmProvider, t, a), s = this.wasm.startWriteROM({
-				programmer: ft(r, n.programmerKind, "write"),
+			let o = await xt(this.algorithmProvider, t, a, n.signal), s = this.wasm.startWriteROM({
+				programmer: pt(r, n.programmerKind, "write"),
 				device: n.device,
 				memory: n.memory,
 				data: n.data,
@@ -1135,14 +1142,14 @@ var O = (e) => typeof e == "object" && !!e && "then" in e && typeof e.then == "f
 		});
 	}
 };
-async function st(e = {}) {
-	return Q(await Z(async () => new ot(await pe.load(e.wasmUrl), e.usb, e.algorithmProvider)));
+async function ct(e = {}) {
+	return Q(await Z(async () => new st(await me.load(e.wasmUrl), e.usb, e.algorithmProvider)));
 }
 async function L(e, t) {
 	if (t.direction === "out") {
 		let r;
 		try {
-			r = await e.transferOut(t.endpoint, ct(t.data));
+			r = await e.transferOut(t.endpoint, lt(t.data));
 		} catch (e) {
 			throw new n(`USB transferOut(${t.endpoint}) failed.`, e);
 		}
@@ -1160,7 +1167,7 @@ async function L(e, t) {
 	if (!r.data) throw new n(`USB transferIn(${t.endpoint}) returned no data.`);
 	return new Uint8Array(r.data.buffer, r.data.byteOffset, r.data.byteLength).slice();
 }
-function ct(e) {
+function lt(e) {
 	let t = new Uint8Array(e.byteLength);
 	return t.set(e), t.buffer;
 }
@@ -1171,7 +1178,7 @@ async function z(t, n = !1) {
 	let r = V(t);
 	if (r.lifecycleActive || !n && r.operations !== 0) throw new e("A USB lifecycle operation is already in progress for this programmer.", "OperationInProgress");
 	if (r.poisoned) throw new e("Hardware cleanup failed. Disconnect USB power, then reload this page before reconnecting.", "WebUSBLifecycleFailed");
-	if (ht(t, r)) {
+	if (gt(t, r)) {
 		if (n) throw new e("The programmer connection was lost. Reconnect before starting another operation.", "WebUSBLifecycleFailed");
 		F.delete(t), r = V(t);
 	}
@@ -1180,51 +1187,57 @@ async function z(t, n = !1) {
 	try {
 		r.references === 0 && r.openedByLibrary && r.session === "new" && (t.opened && await $("close USB device after failed connection", () => t.close()), r.openedByLibrary = !1, r.claimed = !1, r.detectedProgrammer = void 0), t.opened || (r.claimed = !1, r.detectedProgrammer = void 0, await $("open USB device", () => t.open()), r.openedByLibrary = !0, i = !0), t.configuration?.configurationValue !== P && (await $("select USB configuration 1", () => t.selectConfiguration(P)), r.claimed = !1);
 		let e = t.configuration?.interfaces?.find((e) => e.interfaceNumber === N);
-		!r.claimed && !e?.claimed && (await $("claim USB interface 0", () => t.claimInterface(N)), r.claimed = !0), await lt(t), r.session = "established";
+		!r.claimed && !e?.claimed && (await $("claim USB interface 0", () => t.claimInterface(N)), r.claimed = !0), await ut(t), r.session = "established";
 	} catch (e) {
-		throw r.claimed && await t.releaseInterface?.(N).catch(() => void 0), r.claimed = !1, i && t.opened && await t.close().catch(() => void 0), i && (r.openedByLibrary = t.opened, r.session = "new"), e;
+		if (r.claimed) try {
+			await t.releaseInterface?.(N), r.claimed = !1;
+		} catch {}
+		throw i && t.opened && await t.close().catch(() => void 0), i && (r.openedByLibrary = t.opened, r.session = "new"), e;
 	} finally {
 		r.lifecycleActive = !1;
 	}
 }
-async function lt(t) {
+async function ut(t) {
 	let n = t.configuration?.interfaces;
 	if (!n) return;
 	let r = n.find((e) => e.interfaceNumber === N);
 	if (!r) throw new e("USB configuration 1 does not expose interface 0.", "WebUSBLifecycleFailed");
-	let i = (e) => pt(e, t.productId);
+	let i = (e) => mt(e, t.productId);
 	if (i(r.alternate)) return;
-	let a = r.alternates.find(i) ?? (t.productId === j ? r.alternates.find(ut) ?? r.alternates.find(B) : void 0);
+	let a = r.alternates.find(i) ?? (t.productId === j ? r.alternates.find(dt) ?? r.alternates.find(B) : void 0);
 	if (!a) throw new e("USB interface 0 does not expose the required bulk endpoints for this programmer.", "WebUSBLifecycleFailed");
-	if (a !== r.alternate) {
-		if (!t.selectAlternateInterface) throw new e("USB interface 0 requires an unsupported alternate setting.", "WebUSBLifecycleFailed");
+	if (a.alternateSetting !== r.alternate.alternateSetting) {
+		if (!t.selectAlternateInterface) {
+			if (t.productId === j && B(r.alternate)) return;
+			throw new e("USB interface 0 requires an unsupported alternate setting.", "WebUSBLifecycleFailed");
+		}
 		await $("select USB interface 0 alternate", () => t.selectAlternateInterface(N, a.alternateSetting));
 	}
 }
 function B(e) {
 	return ["in", "out"].every((t) => e.endpoints.some((e) => e.endpointNumber === 1 && e.direction === t && e.type === "bulk"));
 }
-function ut(e) {
+function dt(e) {
 	return B(e) && e.endpoints.some((e) => e.endpointNumber === 2 && e.direction === "in" && e.type === "bulk");
 }
-function dt(t, n) {
+function ft(t, n) {
 	let r = t.productId === M, i = r ? "t76" : V(t).detectedProgrammer;
 	if (n === "auto") return i ?? "auto";
 	if (n === "t76" !== r || i !== void 0 && i !== n) throw new e("The programmer identity and requested model disagree.", "ProgrammerMismatch");
 	return n;
 }
-function ft(t, n, r) {
+function pt(t, n, r) {
 	let i = t.configuration;
 	if (!t.opened || i?.configurationValue !== P) throw new e("The programmer USB configuration changed before the operation.", "WebUSBLifecycleFailed");
-	let a = t.productId === M, o = dt(t, n);
+	let a = t.productId === M, o = ft(t, n);
 	if (!i.interfaces) return o;
 	let s = i.interfaces.find((e) => e.interfaceNumber === N)?.alternate;
-	if (s && pt(s, t.productId)) return a ? "t76" : o;
-	if (!a && r === "read" && s && ut(s)) return o;
+	if (s && mt(s, t.productId)) return a ? "t76" : o;
+	if (!a && r === "read" && s && dt(s)) return o;
 	if (!a && o !== "t48" && s && B(s)) return "t56";
 	throw new e(`The active USB alternate lacks the bulk endpoints required for a ROM ${r}.`, "WebUSBLifecycleFailed");
 }
-function pt(e, t) {
+function mt(e, t) {
 	return (t === M ? [
 		[1, "in"],
 		[1, "out"],
@@ -1237,10 +1250,10 @@ function pt(e, t) {
 		[2, "out"]
 	]).every(([t, n]) => e.endpoints.some((e) => e.endpointNumber === t && e.direction === n && e.type === "bulk"));
 }
-function mt(e) {
+function ht(e) {
 	return new I(e);
 }
-function ht(e, t) {
+function gt(e, t) {
 	return t.session === "established" && !e.opened && !t.lifecycleActive && !t.poisoned && (t.session = "lost"), t.session === "lost";
 }
 function V(e) {
@@ -1255,14 +1268,14 @@ function V(e) {
 		session: "new"
 	}, F.set(e, t)), t;
 }
-function gt() {
+function _t() {
 	if (typeof navigator > "u" || !navigator.usb) throw new t();
 	return navigator.usb;
 }
 function H(e) {
 	return e.vendorId === A && (e.productId === j || e.productId === M);
 }
-function _t(e) {
+function vt(e) {
 	return {
 		productName: U(e.productName),
 		manufacturerName: U(e.manufacturerName),
@@ -1275,7 +1288,7 @@ function _t(e) {
 function U(e) {
 	if (e != null) return e.split("\0", 1)[0].trim() || void 0;
 }
-function vt(t) {
+function yt(t) {
 	let n;
 	try {
 		n = JSON.parse(new TextDecoder().decode(t));
@@ -1284,33 +1297,33 @@ function vt(t) {
 	}
 	if (typeof n != "object" || !n) throw new e("The pin-contact check returned an invalid result.");
 	let r = n;
-	if (typeof r.passed != "boolean" || !yt(r.checkedPins) || !yt(r.badPins)) throw new e("The pin-contact check returned an invalid result.");
+	if (typeof r.passed != "boolean" || !bt(r.checkedPins) || !bt(r.badPins)) throw new e("The pin-contact check returned an invalid result.");
 	return {
 		passed: r.passed,
 		checkedPins: r.checkedPins,
 		badPins: r.badPins
 	};
 }
-function yt(e) {
+function bt(e) {
 	return Array.isArray(e) && e.every((e) => Number.isInteger(e) && e >= 1 && e <= 40);
 }
-function bt(e, t) {
+function W(e, t) {
 	switch (t) {
 		case "code": return e.codeMemorySize;
 		case "data": return e.dataMemorySize;
 		case "user": return e.userMemorySize;
 	}
 }
-async function W(t, n, r) {
+async function xt(t, n, r, i) {
 	if (!r) return {};
 	if (!t) throw new e(`A local algorithm provider is required for ${r.toUpperCase()} operations.`, "AlgorithmUnavailable");
-	let i = {}, a = n.algorithms.find((e) => e.programmer === r);
-	if (!a) throw new e(`The catalog does not define a ${r.toUpperCase()} algorithm for this device.`, "AlgorithmUnavailable");
-	let o = await t(a);
-	if (!(o instanceof Uint8Array)) throw new e("The algorithm provider must return a Uint8Array.", "InvalidAlgorithm");
-	return r === "t56" ? i.t56Algorithm = o.slice() : i.t76Algorithm = o.slice(), i;
+	let a = {}, o = n.algorithms.find((e) => e.programmer === r);
+	if (!o) throw new e(`The catalog does not define a ${r.toUpperCase()} algorithm for this device.`, "AlgorithmUnavailable");
+	let s = await ce(t(o), i);
+	if (X(i), !(s instanceof Uint8Array)) throw new e("The algorithm provider must return a Uint8Array.", "InvalidAlgorithm");
+	return r === "t56" ? a.t56Algorithm = s.slice() : a.t76Algorithm = s.slice(), a;
 }
-async function xt(t, n, r, i) {
+async function St(t, n, r, i) {
 	if (r === "t56" || r === "t76") return r;
 	if (r === "t48") return;
 	if (n.productId === M) return "t76";
@@ -1326,7 +1339,7 @@ async function G(t, n) {
 	try {
 		return await n();
 	} catch (e) {
-		throw i.poisoned && await St(t, i), r(e);
+		throw i.poisoned && await Ct(t, i), r(e);
 	} finally {
 		--i.operations;
 	}
@@ -1335,7 +1348,7 @@ function K(e) {
 	let t = V(e);
 	t.poisoned = !0, t.detectedProgrammer = void 0;
 }
-async function St(e, t) {
+async function Ct(e, t) {
 	e.opened && t.claimed && await e.releaseInterface?.(N).catch(() => void 0), e.opened && await e.close().catch(() => void 0), t.claimed = !1, e.opened || (t.openedByLibrary = !1), t.session = "new", t.detectedProgrammer = void 0;
 }
 function q(t) {
@@ -1343,10 +1356,10 @@ function q(t) {
 	if (!H(t.device)) throw new e("USB device is not a supported T48/T56/T76 programmer.", "UnsupportedProgrammer");
 	if (t.isClosed) throw new e("The programmer connection is closed.", "WebUSBLifecycleFailed");
 }
-function Ct(e) {
+function wt(e) {
 	(typeof e != "string" || e.trim() === "") && Y("device must be a non-empty string");
 }
-function wt(e) {
+function Tt(e) {
 	J(e.programmerKind, [
 		"auto",
 		"t48",
@@ -1356,9 +1369,9 @@ function wt(e) {
 		"code",
 		"data",
 		"user"
-	], "memory"), Et(e, ["skipIdCheck", "continueOnIdMismatch"]);
+	], "memory"), Dt(e, ["skipIdCheck", "continueOnIdMismatch"]);
 }
-function Tt(e) {
+function Et(e) {
 	e.data instanceof Uint8Array || Y("data must be a Uint8Array"), J(e.programmerKind, [
 		"auto",
 		"t48",
@@ -1368,23 +1381,23 @@ function Tt(e) {
 		"code",
 		"data",
 		"user"
-	], "memory"), Et(e, [
+	], "memory"), Dt(e, [
 		"erase",
 		"verify",
 		"skipIdCheck",
 		"continueOnIdMismatch",
 		"unprotectBefore",
 		"protectAfter"
-	]), Dt(e.eraseNumFuses, "eraseNumFuses"), Dt(e.erasePld, "erasePld");
+	]), Ot(e.eraseNumFuses, "eraseNumFuses"), Ot(e.erasePld, "erasePld");
 }
 function J(e, t, n) {
 	e !== void 0 && (typeof e != "string" || !t.includes(e)) && Y(`${n} is invalid`);
 }
-function Et(e, t) {
+function Dt(e, t) {
 	let n = e;
 	for (let e of t) n[e] !== void 0 && typeof n[e] != "boolean" && Y(`${e} must be a boolean`);
 }
-function Dt(e, t) {
+function Ot(e, t) {
 	e !== void 0 && (typeof e != "number" || !Number.isInteger(e) || e < 0 || e > 255) && Y(`${t} must be an integer from 0 to 255`);
 }
 function Y(t) {
@@ -1394,13 +1407,13 @@ function X(t) {
 	if (t?.aborted) throw new e("Operation aborted.", "OperationAborted");
 }
 async function Z(e) {
-	return at.tryPromise({
+	return ot.tryPromise({
 		try: e,
 		catch: r
 	});
 }
-function Ot(e) {
-	return at.try({
+function kt(e) {
+	return ot.try({
 		try: e,
 		catch: r
 	});
@@ -1417,6 +1430,6 @@ async function $(t, n) {
 	}
 }
 //#endregion
-export { ot as BrowserXgecuWebUSB, pe as WasmBridge, I as WebUSBProgrammerConnection, n as WebUSBTransferError, t as WebUSBUnavailableError, e as XgecuWebUSBError, s as createAlgorithmXmlProvider, st as createProgrammer, L as performWebUSBTransfer };
+export { st as BrowserXgecuWebUSB, me as WasmBridge, I as WebUSBProgrammerConnection, n as WebUSBTransferError, t as WebUSBUnavailableError, e as XgecuWebUSBError, s as createAlgorithmXmlProvider, ct as createProgrammer, L as performWebUSBTransfer };
 
 //# sourceMappingURL=index.js.map
