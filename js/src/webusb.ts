@@ -1,3 +1,4 @@
+import { waitForCallback } from "./cancellation";
 import { Result } from "better-result";
 import type { Result as BetterResult } from "better-result";
 import { WebUSBTransferError, WebUSBUnavailableError, XgecuWebUSBError, xgecuErrorFromUnknown } from "./errors";
@@ -200,13 +201,14 @@ export class BrowserXgecuWebUSB implements XgecuWebUSB {
       const size = memorySize(device, operation.memory);
       if (size === 0) throw new XgecuWebUSBError("Selected memory region is empty.", "EmptyMemoryRegion");
       await ensureReady(usbDevice);
+      throwIfAborted(operation.signal);
       const algorithmProgrammer = await programmerForAlgorithms(
         this.wasm,
         usbDevice,
         operation.programmerKind,
         this.algorithmProvider
       );
-      const algorithms = await loadAlgorithms(this.algorithmProvider, device, algorithmProgrammer);
+      const algorithms = await loadAlgorithms(this.algorithmProvider, device, algorithmProgrammer, operation.signal);
       const handle = this.wasm.startReadROM({
         programmer: operation.programmerKind,
         device: operation.device,
@@ -303,13 +305,14 @@ export class BrowserXgecuWebUSB implements XgecuWebUSB {
         throw new XgecuWebUSBError("The selected device does not support enabling protection after programming.", "ProtectionUnsupported");
       }
       await ensureReady(usbDevice);
+      throwIfAborted(operation.signal);
       const algorithmProgrammer = await programmerForAlgorithms(
         this.wasm,
         usbDevice,
         operation.programmerKind,
         this.algorithmProvider
       );
-      const algorithms = await loadAlgorithms(this.algorithmProvider, device, algorithmProgrammer);
+      const algorithms = await loadAlgorithms(this.algorithmProvider, device, algorithmProgrammer, operation.signal);
       const handle = this.wasm.startWriteROM({
         programmer: writeProgrammerForEndpoints(usbDevice, operation.programmerKind),
         device: operation.device,
@@ -565,8 +568,10 @@ function memorySize(device: DeviceDetail, memory: NonNullable<WriteROMOptions["m
 async function loadAlgorithms(
   provider: AlgorithmProvider | undefined,
   device: DeviceDetail,
-  requiredProgrammer: AlgorithmRequirement["programmer"] | undefined
+  requiredProgrammer: AlgorithmRequirement["programmer"] | undefined,
+  signal?: AbortSignal
 ): Promise<{ t56Algorithm?: Uint8Array; t76Algorithm?: Uint8Array }> {
+  throwIfAborted(signal);
   if (!requiredProgrammer) return {};
   if (!provider) {
     throw new XgecuWebUSBError(
@@ -580,7 +585,8 @@ async function loadAlgorithms(
   if (!requirement) {
     throw new XgecuWebUSBError(`The catalog does not define a ${requiredProgrammer.toUpperCase()} algorithm for this device.`, "AlgorithmUnavailable");
   }
-  const bytes = await provider(requirement);
+  const bytes = await waitForCallback(provider(requirement), signal);
+  throwIfAborted(signal);
   if (!(bytes instanceof Uint8Array)) {
     throw new XgecuWebUSBError("The algorithm provider must return a Uint8Array.", "InvalidAlgorithm");
   }

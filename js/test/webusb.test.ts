@@ -935,6 +935,45 @@ describe("BrowserXgecuWebUSB", () => {
     expect(device.claimInterface).toHaveBeenCalledOnce();
   });
 
+  it.each(["before discovery", "during discovery", "during algorithm lookup"] as const)(
+    "cancels T56 preflight %s without starting a ROM transaction",
+    async (when) => {
+      const device = new FakeDevice();
+      const controller = new AbortController();
+      const info = new Uint8Array(80);
+      info[4] = 1;
+      info[6] = 6;
+      device.in = [info];
+      if (when === "during discovery") {
+        const transferOut = device.transferOut.bind(device);
+        vi.spyOn(device, "transferOut").mockImplementation(async (endpoint, data) => {
+          controller.abort();
+          return transferOut(endpoint, data);
+        });
+      }
+      const provider = vi.fn(async () => {
+        queueMicrotask(() => controller.abort());
+        return new Promise<Uint8Array>(() => {});
+      });
+      vi.stubGlobal("fetch", async () => new Response(readFileSync(new URL("../../dist/xgecu_web.wasm", import.meta.url))));
+      try {
+        const api = await createProgrammer({ usb: fakeUsb(device), algorithmProvider: provider });
+        const programmer = await api.requestProgrammer();
+        const read = api.readROM({ programmer, device: "AT28C64B", signal: controller.signal });
+        if (when === "before discovery") controller.abort();
+        await expect(read).rejects.toMatchObject({ code: "OperationAborted" });
+        expect(device.out).toEqual(when === "before discovery" ? [] : [{ endpoint: 1, data: new Uint8Array(5) }]);
+        expect(device.in).toHaveLength(when === "before discovery" ? 1 : 0);
+        expect(provider).toHaveBeenCalledTimes(when === "during algorithm lookup" ? 1 : 0);
+        await programmer.close();
+        expect(device.opened).toBe(false);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    },
+    1000,
+  );
+
   it("closes and quarantines a programmer when transaction cleanup fails", async () => {
     const device = new FakeDevice();
     const wasm = fakeWasm();
