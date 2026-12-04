@@ -977,7 +977,7 @@ var O = (e) => typeof e == "object" && !!e && "then" in e && typeof e.then == "f
 		}));
 	}
 	async identifyProgrammer(t) {
-		if (G(t), !t.opened) throw new e("The programmer connection is not open.", "WebUSBLifecycleFailed");
+		if (G(t), !t.opened && !B(t.device).sessionEstablished) throw new e("The programmer connection is not open.", "WebUSBLifecycleFailed");
 		let n = t.device;
 		return U(n, async () => {
 			await R(n);
