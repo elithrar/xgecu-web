@@ -2,7 +2,7 @@
 
 These fixtures are worker evidence. They run entirely in software, using the tracked package and native WebAssembly runtime. The T56 fixture reads algorithm bytes that the verifier obtains locally. This branch contains no vendor binaries.
 
-To run on another checkout, copy the two TypeScript files to `js/test/` in that checkout. Update the relative imports to `../src/wasm` and `../../dist/index.js` when placing the files there. Run `pnpm exec vitest run js/test/t48.test.ts js/test/t56.test.ts` with the repository toolchain and a freshly built package matching the revision being tested.
+To run on another checkout, copy the two TypeScript files to `js/test/` in that checkout. Run `pnpm exec vitest run js/test/t48.test.ts js/test/t56.test.ts` with the repository toolchain and a freshly built package matching the revision being tested.
 
 The T48 matrix uses 256 ID-format values for every ID-bearing ROM. The T56 matrix simulates the 10 supported ROMs with bulk IN and OUT 1, implements READID, erase, status, reads and writes, and checks full blank and verify coverage. It exercises read replies of the exact payload length in response to the firmware-slop request. It injects a bad ID on ID-bearing profiles, nonblank final byte, overcurrent, short read and corrupt final verify byte.
 

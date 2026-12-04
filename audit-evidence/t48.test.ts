@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
-import { WasmBridge, type WasmExports } from "../js/src/wasm";
+import { WasmBridge, type WasmExports } from "../src/wasm";
 
 it("checks all 256 READID formats for every T48 ROM with a catalog ID", async () => {
   const { instance } = await WebAssembly.instantiate(

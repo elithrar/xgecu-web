@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { it, expect } from "vitest";
-import { createProgrammer } from "../dist/index.js";
-import type { UsbTransfer } from "../js/src/wasm";
+import { createProgrammer } from "../../dist/index.js";
+import type { UsbTransfer } from "../src/wasm";
 
 const catalog = JSON.parse(
   readFileSync("data/catalog.json", "utf8"),
