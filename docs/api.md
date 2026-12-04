@@ -19,8 +19,9 @@ reconnecting; a successful USB close does not clear hardware-cleanup quarantine.
 
 Native Zig `t48.writeFuses` and `t56.writeFuses` accept data-bearing fuse
 writes. For configuration fuses the count specifies the number of words.
-For user and lock fuses it specifies bytes per word. Supply complete 1- or
-2-byte words within the 56-byte payload. The helpers reject empty writes,
+For user and lock fuses it specifies bytes per word. The device descriptor
+selects the 1- or 2-byte word width, including the 8-bit user IDs on PIC18F
+and PIC18J. Supply complete words within the 56-byte payload. The helpers reject empty writes,
 including the separate PLD security-bit command that carries no fuse data.
 
 ## Core types
