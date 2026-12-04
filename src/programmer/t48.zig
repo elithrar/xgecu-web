@@ -981,3 +981,63 @@ test "logic vector preflight rejects incompatible T48 package sizes" {
     try testLogicVector(fake.transport(), 3, true, 40, 0, &states, &out);
     try std.testing.expectEqual(@as(u8, 40), fake.sent.items[2]);
 }
+
+test "PIC18F config and user writes use the target's fuse word widths" {
+    // PIC18F1220 (INFOIC2PLUS, config pic_32) has seven 16-bit config
+    // words and eight 8-bit user IDs even with the data-bus-width bit clear.
+    var device = testDevice();
+    device.protocol_id = 0x19;
+    device.flags_raw = 0x00100378;
+    device.chip_info = 0x82;
+    device.code_memory_size = 0x1000;
+    const config = [_]u8{0xa5} ** 14;
+    const uid = [_]u8{0x98} ** 8;
+    inline for (.{ writeFuses, @import("t56.zig").writeFuses }) |write| {
+        var fake = transport.FakeTransport.init(std.testing.allocator, &.{});
+        defer fake.deinit();
+        try std.testing.expectError(transport.Error.Io, write(fake.transport(), device, .config, 7, config[0..7]));
+        try std.testing.expectError(transport.Error.Io, write(fake.transport(), device, .user, 2, &uid));
+        try std.testing.expectEqual(@as(usize, 0), fake.send_calls);
+
+        try write(fake.transport(), device, .config, 7, &config);
+        try std.testing.expectEqualSlices(u8, &config, fake.sent.items[8..22]);
+        try write(fake.transport(), device, .user, 1, &uid);
+        try std.testing.expectEqualSlices(u8, &uid, fake.sent.items[72..80]);
+    }
+}
+test "review all fuse widths boundary lengths and counts" {
+    var buf = [_]u8{0xdd} ** 57;
+    var checked: usize = 0;
+    inline for (.{ writeFuses, @import("t56.zig").writeFuses }) |write| {
+        for ([_]u32{ 0, 0x82, 0x85 }) |chip| {
+            for ([_]u32{ 0, 0x2000 }) |bus| {
+                var dev = testDevice();
+                dev.flags_raw = bus;
+                dev.chip_info = chip;
+                for ([_]FuseKind{ .config, .user, .lock }) |kind| {
+                    const word: usize = if (chip != 0) (if (kind == .user) @as(usize, 1) else 2) else (if (bus == 0) @as(usize, 1) else 2);
+                    for (0..58) |len| {
+                        for (0..256) |count| {
+                            var fake = transport.FakeTransport.init(std.testing.allocator, &.{});
+                            defer fake.deinit();
+                            const legal = len > 0 and len <= 56 and len % word == 0 and
+                                (if (kind == .config) count == len / word else count == word);
+                            const res = write(fake.transport(), dev, kind, @intCast(count), buf[0..len]);
+                            if (legal) {
+                                try res;
+                                try std.testing.expectEqual(@as(usize, 64), fake.sent.items.len);
+                                try std.testing.expectEqual(@as(u8, @intCast(count)), fake.sent.items[2]);
+                                try std.testing.expectEqualSlices(u8, buf[0..len], fake.sent.items[8..][0..len]);
+                            } else {
+                                try std.testing.expectError(error.Io, res);
+                                try std.testing.expectEqual(@as(usize, 0), fake.send_calls);
+                            }
+                            checked += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    std.debug.print("matrix {d} cases\n", .{checked});
+}
