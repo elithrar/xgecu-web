@@ -303,7 +303,7 @@ var f = new TextEncoder(), p = new TextDecoder(), m = 1, le = 5, ue = 80, de = 1
 				throw this.operationError(a);
 			}
 		} catch (t) {
-			if (this.exports.mp_operation_abort(a), !await this.drainCleanupBestEffort(a, n)) {
+			if (this.exports.mp_operation_abort(a) !== 0 || !await this.drainCleanupBestEffort(a, n)) {
 				try {
 					r.onCleanupFailure?.();
 				} catch {}
