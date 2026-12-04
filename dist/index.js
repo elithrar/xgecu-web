@@ -48,13 +48,23 @@ var a = 8, o = 512;
 function s(t) {
 	if (typeof t != "string" || t.length === 0) throw new e("algorithm.xml must be a non-empty string.", "InvalidAlgorithm");
 	let n = /* @__PURE__ */ new Map();
-	return async (e) => {
-		let r = `${e.programmer}:${e.name}:${e.sha256}`, i = n.get(r);
-		i || (i = c(t, e), n.set(r, i));
+	return async ({ programmer: e, name: r, size: i, sha256: a }) => {
+		let o = JSON.stringify([
+			e,
+			r,
+			i,
+			a
+		]), s = n.get(o);
+		s || (s = c(t, {
+			programmer: e,
+			name: r,
+			size: i,
+			sha256: a
+		}), n.set(o, s));
 		try {
-			return (await i).slice();
+			return (await s).slice();
 		} catch (e) {
-			throw n.delete(r), e;
+			throw n.delete(o), e;
 		}
 	};
 }
