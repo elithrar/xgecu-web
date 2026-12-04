@@ -135,6 +135,7 @@ const Operation = struct {
     algorithm_offset: usize = 0,
     after_t76_upload: State = .send_begin,
     t76_frame: [packet.t76_bitstream_packet_len]u8 = [_]u8{0} ** packet.t76_bitstream_packet_len,
+    t56_upload_pending: bool = false,
     t76_fpga_dirty: bool = false,
     t76_unprotected: bool = false,
     offset: usize = 0,
@@ -467,11 +468,15 @@ export fn mp_operation_error_code(handle: u32) u32 {
 }
 
 export fn mp_operation_abort(handle: u32) u32 {
-    const op = operationFromHandle(handle);
+    return abortOperation(operationFromHandle(handle));
+}
+
+fn abortOperation(op: *Operation) u32 {
     op.awaiting = false;
     setOperationError(op, error.OperationAborted);
     op.state = abortState(op);
-    return 0;
+    // A partial T56 upload has no documented in-band cancellation command.
+    return @intFromBool(op.t56_upload_pending);
 }
 
 export fn mp_operation_offset(handle: u32) u32 {
@@ -533,6 +538,7 @@ fn nextTransfer(op: *Operation) !Transfer {
             const bitstream = op.t56_algorithm;
             if (bitstream.len == 0) return error.AlgorithmUnavailable;
             endian.storeInt(op.command[4..8], bitstream.len, .little);
+            op.t56_upload_pending = true;
             return outTransfer(op, endpoints.command, op.command[0..packet.bitstream_header_len]);
         },
         .send_t56_bitstream_payload => {
@@ -747,7 +753,10 @@ fn completeTransfer(op: *Operation, data: []const u8) !void {
             op.state = .failed;
         },
         .send_t56_bitstream_header => op.state = .send_t56_bitstream_payload,
-        .send_t56_bitstream_payload => op.state = .send_begin,
+        .send_t56_bitstream_payload => {
+            op.t56_upload_pending = false;
+            op.state = .send_begin;
+        },
         .send_t76_bitstream_begin => {
             op.t76_fpga_dirty = true;
             op.state = .recv_t76_bitstream_begin;
@@ -2408,4 +2417,32 @@ test "auto pin check on T56 fails as unavailable before requesting an algorithm"
     info[4] = 1;
     info[6] = 6;
     try std.testing.expectError(error.PinCheckUnavailable, completeTransfer(&op, &info));
+}
+
+test "interrupted T56 bitstream reports unsafe command framing on abort" {
+    const device = try catalog.find("AT28C64B", .t56);
+    var algorithm = [_]u8{ 1, 2, 3, 4 };
+    var op = Operation{
+        .kind = .read,
+        .requested_programmer = .t56,
+        .programmer = .t56,
+        .device = device,
+        .descriptor = device.descriptor(.t56),
+        .memory = .code,
+        .state = .send_t56_bitstream_header,
+        .t56_algorithm = &algorithm,
+    };
+    defer clearOperationError(&op);
+    try expectNextTransfer(&op, .out, endpoints.command, packet.bitstream_header_len);
+    try std.testing.expectEqual(command.write_bitstream, op.command[0]);
+    try completeTransfer(&op, &.{});
+    try expectNextTransfer(&op, .out, endpoints.command, algorithm.len);
+    var interrupted = op;
+    defer clearOperationError(&interrupted);
+    try std.testing.expect(abortOperation(&interrupted) != 0);
+    try std.testing.expectEqual(State.failed, interrupted.state);
+
+    try completeTransfer(&op, &.{});
+    try std.testing.expectEqual(State.send_begin, op.state);
+    try std.testing.expectEqual(@as(u32, 0), abortOperation(&op));
 }
