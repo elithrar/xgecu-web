@@ -12,7 +12,7 @@ async function bridge() {
   return new WasmBridge(instance.exports as unknown as WasmExports);
 }
 
-function t48(options: { chipId?: number; initialByte?: number; badId?: boolean; failedErase?: boolean; corruptReadback?: boolean; size?: number; readBufferSize?: number; byteRewrite?: boolean } = {}) {
+function t48(options: { chipId?: number; idFormat?: number; initialByte?: number; badId?: boolean; failedErase?: boolean; corruptReadback?: boolean; size?: number; readBufferSize?: number; byteRewrite?: boolean } = {}) {
   const memory = new Uint8Array(options.size ?? 32768).fill(options.initialByte ?? 0x00);
   const commands: number[] = [];
   const reads: number[] = [];
@@ -63,7 +63,7 @@ function t48(options: { chipId?: number; initialByte?: number; badId?: boolean; 
     const response = new Uint8Array(transfer.length);
     if (command[0] === 0x00) { response[4] = 1; response[6] = 7; }
     else if (command[0] === 0x05) {
-      response[0] = 1;
+      response[0] = options.idFormat ?? 1;
       const chipId = options.chipId ?? 0xda02;
       response[2] = chipId >>> 8;
       response[3] = options.badId ? 0xff : chipId & 0xff;
@@ -158,6 +158,17 @@ describe("W27C257 shipped T48 profile", () => {
     expect(controller.signal.aborted).toBe(true);
     expect(fake.memory).toEqual(image);
     expect(fake.commands.at(-1)).toBe(0x04);
+  });
+
+  it("rejects an unknown chip ID format before erasing a matching numeric ID", async () => {
+    const api = await bridge();
+    const fake = t48({ idFormat: 0xff });
+    const write = api.startWriteROM({ ...writeOptions, device, data: new Uint8Array(32768) });
+    await expect(api.runOperation(write, fake.transfer)).rejects.toMatchObject({ code: "ChipIdMismatch" });
+    expect(fake.commands).toContain(0x05);
+    expect(fake.commands.at(-1)).toBe(0x04);
+    expect(fake.commands).not.toContain(0x0e);
+    expect(fake.writes).toHaveLength(0);
   });
 
   it.each([32767, 32769, 65536])("rejects %i-byte erase/write before powering the chip", async (length) => {
