@@ -357,3 +357,5 @@ decoded, padded Xgpro V12.90 SPI25F11 (8 pins) or SPI25F21 (16 pins) algorithm.
 The T56 probe checks its size and SHA-256, uploads it, then requests the ID.
 The older two-argument T56 entry point returns `AlgorithmUnavailable` for a
 supported package because it has no algorithm input.
+
+For native Zig callers, an interrupted T56 page write returns `T56WriteInterrupted` and closes the transport. The programmer may still expect page bytes on EP1. Disconnect USB power before starting a new session.

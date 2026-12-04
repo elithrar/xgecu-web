@@ -135,7 +135,7 @@ const Operation = struct {
     algorithm_offset: usize = 0,
     after_t76_upload: State = .send_begin,
     t76_frame: [packet.t76_bitstream_packet_len]u8 = [_]u8{0} ** packet.t76_bitstream_packet_len,
-    t56_upload_pending: bool = false,
+    t56_payload_pending: bool = false,
     t76_fpga_dirty: bool = false,
     t76_unprotected: bool = false,
     offset: usize = 0,
@@ -480,8 +480,8 @@ fn abortOperation(op: *Operation) u32 {
     op.awaiting = false;
     setOperationError(op, error.OperationAborted);
     op.state = abortState(op);
-    // A partial T56 upload has no documented in-band cancellation command.
-    return @intFromBool(op.t56_upload_pending);
+    // EP1 cannot carry an in-band cancellation command while raw data is pending.
+    return @intFromBool(op.t56_payload_pending);
 }
 
 export fn mp_operation_offset(handle: u32) u32 {
@@ -543,7 +543,7 @@ fn nextTransfer(op: *Operation) !Transfer {
             const bitstream = op.t56_algorithm;
             if (bitstream.len == 0) return error.AlgorithmUnavailable;
             endian.storeInt(op.command[4..8], bitstream.len, .little);
-            op.t56_upload_pending = true;
+            op.t56_payload_pending = true;
             return outTransfer(op, endpoints.command, op.command[0..packet.bitstream_header_len]);
         },
         .send_t56_bitstream_payload => {
@@ -633,6 +633,7 @@ fn nextTransfer(op: *Operation) !Transfer {
                 endian.storeInt(op.command[8..12], blockCount(op.data.len, op.descriptor.write_buffer_size), .little);
                 endian.storeInt(op.command[12..16], len, .little);
             }
+            if (op.programmer == .t56) op.t56_payload_pending = true;
             return outTransfer(op, endpoints.command, op.command[0..command_len]);
         },
         .send_write_payload => {
@@ -759,7 +760,7 @@ fn completeTransfer(op: *Operation, data: []const u8) !void {
         },
         .send_t56_bitstream_header => op.state = .send_t56_bitstream_payload,
         .send_t56_bitstream_payload => {
-            op.t56_upload_pending = false;
+            op.t56_payload_pending = false;
             op.state = .send_begin;
         },
         .send_t76_bitstream_begin => {
@@ -886,6 +887,7 @@ fn completeTransfer(op: *Operation, data: []const u8) !void {
         },
         .send_write_cmd => op.state = .send_write_payload,
         .send_write_payload => {
+            op.t56_payload_pending = false;
             if (capabilities.forProgrammer(op.programmer).?.status_after_write_block) {
                 op.state = .send_write_status;
                 return;
@@ -1092,6 +1094,7 @@ fn devicePinNumber(zif_pin: u8, package_pins: u8) !u8 {
 }
 
 fn cleanupState(op: *Operation) State {
+    if (op.t56_payload_pending) return .failed;
     if (op.transaction_open and op.state != .send_final_end and op.state != .send_abort_end) return .send_abort_end;
     if (op.pin_drivers_active and op.state != .send_pin_cleanup and op.state != .send_abort_pin_reset) return .send_abort_pin_reset;
     if (op.t76_fpga_dirty and op.state != .send_t76_reset and op.state != .send_abort_t76_reset) return .send_abort_t76_reset;
@@ -1099,6 +1102,7 @@ fn cleanupState(op: *Operation) State {
 }
 
 fn abortState(op: *Operation) State {
+    if (op.t56_payload_pending) return .failed;
     if (op.transaction_open) return .send_abort_end;
     if (op.pin_drivers_active) return .send_abort_pin_reset;
     if (op.t76_fpga_dirty) return .send_abort_t76_reset;
@@ -2455,4 +2459,33 @@ test "interrupted T56 bitstream reports unsafe command framing on abort" {
     try completeTransfer(&op, &.{});
     try std.testing.expectEqual(State.send_begin, op.state);
     try std.testing.expectEqual(@as(u32, 0), abortOperation(&op));
+}
+
+test "aborting between T56 write command and page payload cannot send END on EP1" {
+    const device = try catalog.find("AT28C64B", .t56);
+    var bytes = [_]u8{0xa5};
+    var page: [128]u8 = undefined;
+    var op = Operation{
+        .kind = .write,
+        .requested_programmer = .t56,
+        .programmer = .t56,
+        .device = device,
+        .descriptor = device.descriptor(.t56),
+        .memory = .code,
+        .data = &bytes,
+        .payload = &page,
+        .state = .send_write_cmd,
+        .transaction_open = true,
+    };
+    defer clearOperationError(&op);
+    try expectNextTransfer(&op, .out, endpoints.command, packet.short_command_len);
+    try completeTransfer(&op, &.{});
+    var interrupted = op;
+    defer clearOperationError(&interrupted);
+    try std.testing.expect(abortOperation(&interrupted) != 0);
+    try std.testing.expectEqual(State.failed, interrupted.state);
+    try expectNextTransfer(&op, .out, endpoints.command, page.len);
+    try completeTransfer(&op, &.{});
+    try std.testing.expectEqual(@as(u32, 0), abortOperation(&op));
+    try std.testing.expectEqual(State.send_abort_end, op.state);
 }
