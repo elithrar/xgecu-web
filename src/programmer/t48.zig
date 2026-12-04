@@ -136,7 +136,7 @@ pub fn endTransaction(trans: transport.Transport) Error!void {
 }
 
 pub fn readBlock(trans: transport.Transport, kind: model.MemoryKind, address: u32, out: []u8) Error!void {
-    if (out.len > std.math.maxInt(u16) or !validAddressRange(address, out.len)) return transport.Error.Io;
+    if (out.len == 0 or out.len > std.math.maxInt(u16) or !validAddressRange(address, out.len)) return transport.Error.Io;
 
     var msg = [_]u8{0} ** packet.short_command_len;
     msg[0] = readCommand(kind);
@@ -868,4 +868,14 @@ fn testDevice() Device {
         .write_buffer_size = 0,
         .flags_raw = 0,
     };
+}
+
+test "T48 empty read is rejected before sending a command" {
+    var fake = transport.FakeTransport.init(std.testing.allocator, &.{});
+    defer fake.deinit();
+    const frame = [_]u8{0} ** packet.t48_min_read_payload_len;
+    fake.payload_response = &frame;
+
+    try std.testing.expectError(transport.Error.Io, readBlock(fake.transport(), .code, 0, &.{}));
+    try std.testing.expectEqual(@as(usize, 0), fake.send_calls);
 }
