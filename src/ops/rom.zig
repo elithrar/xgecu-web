@@ -180,12 +180,14 @@ pub fn writeROM(
     try validateAlgorithm(device, info.programmer, algorithm);
 
     const descriptor = device.descriptor(info.programmer);
-    // Reserve blank-check storage before erase so allocation failure cannot strand an erased target.
-    var blank_buffer: ?[]u8 = null;
-    if (options.erase or device.requiresBlankBeforeWrite()) {
-        blank_buffer = try allocator.alloc(u8, readChunkSize(info.programmer, descriptor));
-    }
-    defer if (blank_buffer) |buffer| allocator.free(buffer);
+    // Blank checking and T48 payload padding use the same storage at different
+    // stages. Reserve it before BEGIN so programming cannot run out after erase.
+    const blank_len = if (options.erase or device.requiresBlankBeforeWrite()) readChunkSize(info.programmer, descriptor) else 0;
+    const write_frame_len: usize = if (info.programmer == .t48) descriptor.write_buffer_size else 0;
+    const scratch = try allocator.alloc(u8, @max(blank_len, write_frame_len));
+    defer allocator.free(scratch);
+    var frame_storage = std.heap.FixedBufferAllocator.init(scratch);
+    const block_allocator = if (info.programmer == .t48) frame_storage.allocator() else allocator;
     // Reserve readback storage before BEGIN so an allocation failure cannot
     // leave a programmed target without the requested verification pass.
     const verify_buffer = if (options.verify) try allocator.alloc(u8, data.len) else null;
@@ -231,8 +233,8 @@ pub fn writeROM(
         protocol_open = true;
     }
 
-    if (options.erase or device.requiresBlankBeforeWrite()) {
-        try ensureBlank(info.programmer, trans, device, descriptor, options.memory, size, blank_buffer.?);
+    if (blank_len != 0) {
+        try ensureBlank(info.programmer, trans, device, descriptor, options.memory, size, scratch[0..blank_len]);
         try protocol.end(info.programmer, trans);
         protocol_open = false;
         try protocol.beginLoaded(info.programmer, trans, descriptor);
@@ -248,7 +250,7 @@ pub fn writeROM(
     const chunk_size = @max(@as(usize, descriptor.write_buffer_size), 1);
     while (offset < data.len) {
         const len = @min(chunk_size, data.len - offset);
-        try protocol.writeBlock(allocator, info.programmer, trans, descriptor, options.memory, @intCast(offset), data.len, data[offset .. offset + len]);
+        try protocol.writeBlock(block_allocator, info.programmer, trans, descriptor, options.memory, @intCast(offset), data.len, data[offset .. offset + len]);
         if (capabilities.forProgrammer(info.programmer).?.status_after_write_block) {
             const status = try protocol.requestStatus(info.programmer, trans);
             if (status.overcurrent != 0) return Error.Overcurrent;
@@ -717,4 +719,23 @@ test "writeROM allocates verification storage before begin transaction" {
     try std.testing.expectEqual(@as(usize, protocol_bytes.packet.system_info_request_len), fake.sent.items.len);
     try std.testing.expect(std.mem.indexOfScalar(u8, fake.sent.items, protocol_bytes.command.begin_transaction) == null);
     try std.testing.expect(std.mem.indexOfScalar(u8, fake.sent.items, protocol_bytes.command.write_code) == null);
+}
+
+test "T48 writes reuse frame storage after erase" {
+    var response = [_]u8{0} ** 80;
+    response[4] = 1;
+    response[6] = 7;
+    const data = [_]u8{0xff} ** 8192;
+    var fake = transport_mod.FakeTransport.init(std.testing.allocator, &response);
+    fake.payload_response = &data;
+    defer fake.deinit();
+
+    // Space for the 512-byte read frame and the 8 KiB verification image.
+    // The 128-byte write frame fits in the read frame once blank checking ends.
+    var storage: [512 + data.len]u8 = undefined;
+    var fixed = std.heap.FixedBufferAllocator.init(&storage);
+    try writeROM(fixed.allocator(), fake.transport(), "AT28C64B", &data, .{ .programmer = .t48 });
+    try std.testing.expectEqual(@as(usize, 64), fake.write_payload_calls);
+    try std.testing.expectEqual(@as(usize, 32), fake.read_payload_calls);
+    try std.testing.expectEqualSlices(u8, &data, fake.payload_sent.items);
 }
