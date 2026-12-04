@@ -122,4 +122,29 @@ for (const [fault,code] of [['blank-overcurrent','Overcurrent'],['unknown-id','C
   await programmer.close();
   console.log(fault,code,'without writes');
 }
+const eeprom = api.resolveDevice('AT28C64B','t56');
+for(const stage of ['short-algorithm-header','short-algorithm-payload','short-page-header','short-page-payload']){
+  if(selectFault && selectFault!==stage)continue;
+  const f = fake(eeprom,0), transfer = f.device.transferOut.bind(f.device);
+  let hit=false, further=0;
+  f.device.transferOut=async (ep,data)=>{
+    const bytes=Buffer.from(data);
+    if(hit){ further++;return {status:'ok',bytesWritten:bytes.length}; }
+    const target= stage==='short-algorithm-header'? bytes[0]===0x26 && bytes.length===8 :
+                  stage==='short-algorithm-payload'?bytes.length===60416 :
+                  stage==='short-page-header'?bytes[0]===0x0c && bytes.length===8 :
+                  bytes.length===128;
+    if(target){hit=true;return {status:'ok',bytesWritten:bytes.length-1};}
+    return transfer(ep,data);
+  };
+  const programmer = await api.connectProgrammer(f.device);
+  const error = await api.writeROM({programmer,device:eeprom.name,data:new Uint8Array(eeprom.codeMemorySize)}).then(()=>null,e=>e);
+  assert(error);
+  assert(hit);
+  assert.equal(further,0,stage+' caused additional EP1 writes');
+  assert.equal(f.device.opened,false,stage+' left USB session open');
+  await assert.rejects(api.connectProgrammer(f.device));
+  assert.equal(further,0);
+  console.log(stage,error.code,'quarantined; zero subsequent EP1 writes');
+}
 if(!selectFault){assert.equal(tested,20);console.log('All',tested,'profile/trailer combinations passed');}
