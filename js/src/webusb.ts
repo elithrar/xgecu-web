@@ -1,3 +1,4 @@
+import { waitForCallback } from "./cancellation";
 import { Result } from "better-result";
 import type { Result as BetterResult } from "better-result";
 import { WebUSBTransferError, WebUSBUnavailableError, XgecuWebUSBError, xgecuErrorFromUnknown } from "./errors";
@@ -212,7 +213,7 @@ export class BrowserXgecuWebUSB implements XgecuWebUSB {
         this.algorithmProvider
       );
       throwIfAborted(operation.signal);
-      const algorithms = await loadAlgorithms(this.algorithmProvider, device, algorithmProgrammer);
+      const algorithms = await loadAlgorithms(this.algorithmProvider, device, algorithmProgrammer, operation.signal);
       const handle = this.wasm.startReadROM({
         programmer: programmerForEndpoints(usbDevice, operation.programmerKind, "read"),
         device: operation.device,
@@ -321,7 +322,7 @@ export class BrowserXgecuWebUSB implements XgecuWebUSB {
         this.algorithmProvider
       );
       throwIfAborted(operation.signal);
-      const algorithms = await loadAlgorithms(this.algorithmProvider, device, algorithmProgrammer);
+      const algorithms = await loadAlgorithms(this.algorithmProvider, device, algorithmProgrammer, operation.signal);
       const handle = this.wasm.startWriteROM({
         programmer: programmerForEndpoints(usbDevice, operation.programmerKind, "write"),
         device: operation.device,
@@ -607,7 +608,8 @@ function memorySize(device: DeviceDetail, memory: NonNullable<WriteROMOptions["m
 async function loadAlgorithms(
   provider: AlgorithmProvider | undefined,
   device: DeviceDetail,
-  requiredProgrammer: AlgorithmRequirement["programmer"] | undefined
+  requiredProgrammer: AlgorithmRequirement["programmer"] | undefined,
+  signal?: AbortSignal
 ): Promise<{ t56Algorithm?: Uint8Array; t76Algorithm?: Uint8Array }> {
   if (!requiredProgrammer) return {};
   if (!provider) {
@@ -622,7 +624,8 @@ async function loadAlgorithms(
   if (!requirement) {
     throw new XgecuWebUSBError(`The catalog does not define a ${requiredProgrammer.toUpperCase()} algorithm for this device.`, "AlgorithmUnavailable");
   }
-  const bytes = await provider(requirement);
+  const bytes = await waitForCallback(provider(requirement), signal);
+  throwIfAborted(signal);
   if (!(bytes instanceof Uint8Array)) {
     throw new XgecuWebUSBError("The algorithm provider must return a Uint8Array.", "InvalidAlgorithm");
   }

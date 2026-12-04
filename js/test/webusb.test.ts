@@ -1148,6 +1148,31 @@ describe("BrowserXgecuWebUSB", () => {
     }
   });
 
+  it.each(["read", "write"] as const)("releases a cancelled %s while a T56 algorithm provider is pending", async (operation) => {
+    const device = new FakeDevice();
+    const controller = new AbortController();
+    const provider = vi.fn(async () => {
+      queueMicrotask(() => controller.abort());
+      return new Promise<Uint8Array>(() => {});
+    });
+    vi.stubGlobal("fetch", async () => new Response(readFileSync(new URL("../../dist/xgecu_web.wasm", import.meta.url))));
+    try {
+      const api = await createProgrammer({ usb: fakeUsb(device), algorithmProvider: provider });
+      const programmer = await api.requestProgrammer();
+      const options = { programmer, programmerKind: "t56" as const, device: "AT28C64B", signal: controller.signal };
+      const pending = operation === "read"
+        ? api.readROM(options)
+        : api.writeROM({ ...options, data: new Uint8Array(8192) });
+      await expect(pending).rejects.toMatchObject({ code: "OperationAborted" });
+      expect(provider).toHaveBeenCalledOnce();
+      expect(device.out).toEqual([]);
+      await programmer.close();
+      expect(device.opened).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("does not open a device for a pre-aborted operation", async () => {
     const device = new FakeDevice();
     const api = new BrowserXgecuWebUSB(fakeWasm(), fakeUsb(device));

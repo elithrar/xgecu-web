@@ -1,3 +1,4 @@
+import { waitForCallback } from "./cancellation";
 import { XgecuWebUSBError, xgecuErrorCodeFromAbi } from "./errors";
 import type { DeviceDetail, DeviceListQuery, DeviceSummary, MemoryKind, ProgrammerKind, RomProgressEvent, RomProgressHandler, RomOperationPhase } from "./types";
 
@@ -300,22 +301,7 @@ export class WasmBridge {
       ) return;
       lastProgress = progress;
       const callback = options.onProgress(progress);
-      const signal = options.signal;
-      if (!callback || !signal) {
-        await callback;
-        return;
-      }
-
-      // A stalled observer must not keep the target powered after cancellation.
-      let stopWaiting!: () => void;
-      const aborted = new Promise<void>((resolve) => { stopWaiting = resolve; });
-      if (signal.aborted) stopWaiting();
-      else signal.addEventListener("abort", stopWaiting, { once: true });
-      try {
-        await Promise.race([callback, aborted]);
-      } finally {
-        signal.removeEventListener("abort", stopWaiting);
-      }
+      if (callback) await waitForCallback(callback, options.signal);
     };
 
     try {
