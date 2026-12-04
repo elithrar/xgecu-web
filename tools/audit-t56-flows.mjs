@@ -47,7 +47,7 @@ function fake(profile, extraByte) {
         stats.writes++;wrote=true;needWrite=false;needStatus=true;
       } else {
         cmd=Buffer.from(b);
-        if(needStatus) assert.equal(cmd[0],0x39);
+        if(needStatus && !(fault==='blank-overcurrent' && cmd[0]===4)) assert.equal(cmd[0],0x39);
         switch(cmd[0]) {
           case 0: assert(!powered);assert.equal(cmd.length,5);break;
           case 0x26: assert(!powered);assert.equal(cmd.length,8);assert.equal(cmd.readUInt32LE(4),required.size);needPayload=true;break;
@@ -67,8 +67,8 @@ function fake(profile, extraByte) {
       assert.equal(ep,1);let b=Buffer.alloc(n);
       switch(cmd[0]) {
         case 0: assert.equal(n,80);b[4]=73;b[5]=1;b[6]=6;break;
-        case 0x39: needStatus=false;break;
-        case 0x05: b[0]=1;b[1]=2;b.writeUInt16BE(profile.chipId,2);break;
+        case 0x39: if (fault==='blank-overcurrent'&&stats.reads>0) b[12]=1;needStatus=false;break;
+        case 0x05: b[0]=fault==='unknown-id'?0xff:1;b[1]=2;b.writeUInt16BE(profile.chipId,2);break;
         case 0x0e: assert.equal(n,64);break;
         case 0x0d: {
           const len=cmd.readUInt16LE(2),addr=cmd.readUInt32LE(4);
@@ -86,7 +86,8 @@ function fake(profile, extraByte) {
   return {device,rom,stats,blank,setFault(value){fault=value;}};
 }
 let tested=0;
-for(const p of api.deviceList({programmer:'t56'})) {
+const selectFault = process.argv[4];
+for(const p of selectFault?[]:api.deviceList({programmer:'t56'})) {
   for(const extra of [0,1]) {
     const f=fake(p,extra), programmer=await api.connectProgrammer(f.device);
     const options={programmer,device:p.name};
@@ -107,4 +108,18 @@ for(const p of api.deviceList({programmer:'t56'})) {
     console.log(p.name,'trailer',extra,JSON.stringify(f.stats));
   }
 }
-assert.equal(tested,20);console.log('All',tested,'profile/trailer combinations passed');
+const uv = api.resolveDevice('M27C256B','t56');
+for (const [fault,code] of [['blank-overcurrent','Overcurrent'],['unknown-id','ChipIdMismatch']]) {
+  if(selectFault && selectFault!==fault) continue;
+  const f = fake(uv,0);
+  f.setFault(fault);
+  f.rom[0]=0;
+  const programmer = await api.connectProgrammer(f.device);
+  await assert.rejects(api.writeROM({programmer,device:uv.name,data:new Uint8Array(uv.codeMemorySize),erase:false}),{code});
+  assert.equal(f.stats.writes,0);
+  assert.equal(f.stats.erases,0);
+  assert.equal(f.stats.begin,f.stats.end);
+  await programmer.close();
+  console.log(fault,code,'without writes');
+}
+if(!selectFault){assert.equal(tested,20);console.log('All',tested,'profile/trailer combinations passed');}
