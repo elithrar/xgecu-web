@@ -66,6 +66,11 @@ pub const Status = capabilities.Status;
 pub const ChipId = struct {
     id_type: u8,
     value: u32,
+
+    pub fn matches(self: ChipId, expected: u32) bool {
+        // Only formats 1 through 5 define an ID payload (MiniPro check_chip_id).
+        return self.id_type >= 1 and self.id_type <= 5 and self.value == expected;
+    }
 };
 
 pub const PinRead = struct {

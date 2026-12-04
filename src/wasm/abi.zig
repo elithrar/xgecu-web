@@ -1200,7 +1200,8 @@ fn checkChipId(op: *Operation, data: []const u8) !void {
     const id_len = @min(op.device.chip_id_bytes_count, 4);
     const byte_order: endian.Endian = if (id_type == 3 or id_type == 4) .little else .big;
     const actual: u32 = if (id_len == 0) 0 else @intCast(endian.loadInt(data[2 .. 2 + id_len], byte_order));
-    if (actual != op.device.chip_id and !op.continue_on_id_mismatch) return error.ChipIdMismatch;
+    const chip_id = t48.ChipId{ .id_type = id_type, .value = actual };
+    if (!chip_id.matches(op.device.chip_id) and !op.continue_on_id_mismatch) return error.ChipIdMismatch;
 }
 
 fn setShortRead(op: *Operation, actual: usize, required: usize) void {
@@ -2340,4 +2341,25 @@ fn expectNextTransfer(op: *Operation, kind: TransferKind, endpoint: u8, len: u32
     try std.testing.expectEqual(kind, transfer.kind);
     try std.testing.expectEqual(endpoint, transfer.endpoint);
     try std.testing.expectEqual(len, transfer.len);
+}
+
+test "unknown chip ID format cannot satisfy the Wasm ID gate" {
+    for ([_]model.Programmer{ .t48, .t56 }) |programmer| {
+        const device = try catalog.find("M27C64A", programmer);
+        var op = Operation{
+            .kind = .write,
+            .requested_programmer = programmer,
+            .programmer = programmer,
+            .device = device,
+            .descriptor = device.descriptor(programmer),
+            .memory = .code,
+            .state = .recv_chip_id,
+            .transaction_open = true,
+        };
+        var response = [_]u8{0} ** packet.chip_id_len;
+        response[0] = 0xff;
+        response[2] = 0x9b;
+        response[3] = 0x08;
+        try std.testing.expectError(error.ChipIdMismatch, completeTransfer(&op, &response));
+    }
 }

@@ -304,7 +304,7 @@ const ChipIdPolicy = struct {
 fn checkChipId(programmer: model.Programmer, trans: transport_mod.Transport, device: catalog.DeviceRecord, policy: ChipIdPolicy) Error!void {
     if (!shouldCheckChipId(device, policy)) return;
     const actual = try protocol.getChipId(programmer, trans, device.chip_id_bytes_count);
-    if (actual.value != device.chip_id and !policy.continue_on_mismatch) return Error.ChipIdMismatch;
+    if (!actual.matches(device.chip_id) and !policy.continue_on_mismatch) return Error.ChipIdMismatch;
 }
 
 fn shouldCheckChipId(device: catalog.DeviceRecord, policy: ChipIdPolicy) bool {
@@ -717,4 +717,18 @@ test "writeROM allocates verification storage before begin transaction" {
     try std.testing.expectEqual(@as(usize, protocol_bytes.packet.system_info_request_len), fake.sent.items.len);
     try std.testing.expect(std.mem.indexOfScalar(u8, fake.sent.items, protocol_bytes.command.begin_transaction) == null);
     try std.testing.expect(std.mem.indexOfScalar(u8, fake.sent.items, protocol_bytes.command.write_code) == null);
+}
+
+test "unknown chip ID format cannot satisfy the native ID gate" {
+    var response = [_]u8{0} ** protocol_bytes.packet.chip_id_len;
+    response[0] = 0xff;
+    response[2] = 0x9b;
+    response[3] = 0x08;
+    for ([_]model.Programmer{ .t48, .t56 }) |programmer| {
+        const device = try catalog.find("M27C64A", programmer);
+        var fake = transport_mod.FakeTransport.init(std.testing.allocator, &response);
+        defer fake.deinit();
+        try std.testing.expectError(Error.ChipIdMismatch, checkChipId(programmer, fake.transport(), device, .{ .skip = false, .continue_on_mismatch = false }));
+        try std.testing.expectEqual(protocol_bytes.command.read_id, fake.sent.items[0]);
+    }
 }

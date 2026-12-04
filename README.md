@@ -184,7 +184,7 @@ and `M27C256B-12F1` speed grades. Both require external UV erase; see the
 - Read and save a backup before writing.
 - Compare the patched image byte length with the readback byte length before writing.
 - Confirm the exact package/adapter before writing.
-- Leave chip ID checks enabled unless you have an independent target-identification step.
+- Leave chip ID checks enabled unless you have an independent target-identification step. The default check requires a recognized chip ID format and an exact catalog ID match.
 - Apply the resolved target's explicit write-protection metadata when programming.
 - Browser permission prompts only grant access to the programmer; the library cannot detect an incorrectly inserted ROM.
 - T56/T76 protocol and catalog tests use deterministic software transports and golden frames. They do not constitute physical hardware qualification.
