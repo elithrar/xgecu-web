@@ -119,6 +119,9 @@ const plcc28_adapter = 0x0000003e;
 const plcc32_adapter = 0x0000003f;
 
 pub fn decodeFlags(flags: u32, voltages: u32, chip_info: u32, protocol_id: u32) Flags {
+    // PIC18F/J use 16-bit configuration words and 8-bit user IDs.
+    const pic18 = chip_info == 0x82 or chip_info == 0x85;
+    const wide_bus = flags & mp_data_bus_width != 0;
     return .{
         .can_erase = flags & mp_erase_mask != 0,
         .has_chip_id = flags & mp_id_mask != 0,
@@ -128,8 +131,8 @@ pub fn decodeFlags(flags: u32, voltages: u32, chip_info: u32, protocol_id: u32) 
         .lock_bit_write_only = flags & mp_lock_bit_write_only != 0,
         .has_calibration = flags & mp_calibration != 0,
         .prog_support = @intCast((flags & mp_supported_programming) >> 20),
-        .word_size = if (flags & mp_data_bus_width != 0) 2 else 1,
-        .data_org = if (flags & mp_data_bus_width != 0) 1 else 0,
+        .word_size = if (wide_bus or pic18) 2 else 1,
+        .data_org = if (wide_bus and !pic18) 1 else 0,
         .can_adjust_vpp = chip_info == mp_voltages2,
         .can_adjust_vcc = chip_info == mp_voltages1,
         .can_adjust_clock = false,

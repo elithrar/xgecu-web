@@ -261,9 +261,11 @@ pub fn writeFuses(trans: transport.Transport, device: Device, kind: FuseKind, it
     if (items_count == 0 or data.len == 0 or data.len > msg.len - packet.short_command_len) return transport.Error.Io;
     // For config fuses byte 2 is the number of words. For user and lock
     // fuses it is the number of bytes per word. Both use 1- or 2-byte words.
-    if (data.len % items_count != 0) return transport.Error.Io;
-    const word_size = if (kind == .config) data.len / items_count else items_count;
-    if (word_size > 2) return transport.Error.Io;
+    const flags = model.decodeFlags(device.flags_raw, device.voltages_raw, device.chip_info, device.protocol_id);
+    const word_size: usize = if (kind == .user) @as(usize, 1) + flags.data_org else flags.word_size;
+    if (kind == .config) {
+        if (data.len != @as(usize, items_count) * word_size) return transport.Error.Io;
+    } else if (items_count != word_size or data.len % word_size != 0) return transport.Error.Io;
     msg[0] = writeFuseCommand(kind);
     msg[1] = device.protocol_id;
     msg[2] = items_count;
@@ -731,9 +733,11 @@ test "T48 and T56 reject incomplete fuse writes before sending" {
     try std.testing.expectEqual(@as(usize, 0), fake.send_calls);
 
     const data = [_]u8{ 0x12, 0x34, 0xab, 0xcd };
+    var wide_device = testDevice();
+    wide_device.flags_raw = 0x2000;
     inline for (.{ writeFuses, t56.writeFuses }) |write| {
         inline for (.{ FuseKind.config, FuseKind.lock, FuseKind.user }) |kind| {
-            try write(fake.transport(), testDevice(), kind, 2, &data);
+            try write(fake.transport(), wide_device, kind, 2, &data);
             const frame = fake.sent.items[fake.sent.items.len - packet.fuse_len ..];
             try std.testing.expectEqual(@as(u8, 2), frame[2]);
             try std.testing.expectEqualSlices(u8, &data, frame[8..12]);
@@ -760,7 +764,7 @@ test "write fuses sends T48 fuse packet with firmware offset" {
         .package_details_raw = 0,
         .read_buffer_size = 0,
         .write_buffer_size = 0,
-        .flags_raw = 0,
+        .flags_raw = 0x2000,
     }, .lock, 2, &.{ 0x12, 0x34 });
 
     try std.testing.expectEqual(@as(usize, 64), fake.sent.items.len);
@@ -902,4 +906,28 @@ fn testDevice() Device {
         .write_buffer_size = 0,
         .flags_raw = 0,
     };
+}
+
+test "PIC18F config and user writes use the target's fuse word widths" {
+    // PIC18F1220 (INFOIC2PLUS, config pic_32) has seven 16-bit config
+    // words and eight 8-bit user IDs even with the data-bus-width bit clear.
+    var device = testDevice();
+    device.protocol_id = 0x19;
+    device.flags_raw = 0x00100378;
+    device.chip_info = 0x82;
+    device.code_memory_size = 0x1000;
+    const config = [_]u8{0xa5} ** 14;
+    const uid = [_]u8{0x98} ** 8;
+    inline for (.{ writeFuses, @import("t56.zig").writeFuses }) |write| {
+        var fake = transport.FakeTransport.init(std.testing.allocator, &.{});
+        defer fake.deinit();
+        try std.testing.expectError(transport.Error.Io, write(fake.transport(), device, .config, 7, config[0..7]));
+        try std.testing.expectError(transport.Error.Io, write(fake.transport(), device, .user, 2, &uid));
+        try std.testing.expectEqual(@as(usize, 0), fake.send_calls);
+
+        try write(fake.transport(), device, .config, 7, &config);
+        try std.testing.expectEqualSlices(u8, &config, fake.sent.items[8..22]);
+        try write(fake.transport(), device, .user, 1, &uid);
+        try std.testing.expectEqualSlices(u8, &uid, fake.sent.items[72..80]);
+    }
 }
