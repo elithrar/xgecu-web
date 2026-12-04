@@ -170,6 +170,7 @@ pub fn writeBlock(allocator: std.mem.Allocator, trans: transport.Transport, devi
 
 pub fn checkPinContacts(trans: transport.Transport, gnd_pins: []const u8) Error!PinRead {
     if (gnd_pins.len == 0) return transport.Error.Io;
+    for (gnd_pins) |pin| try validateZifPin(pin);
 
     try resetPinDrivers(trans);
     var reset_needed = true;
@@ -195,8 +196,12 @@ pub fn writeSetInputPulldownsPacket(out: *[packet.pin_driver_len]u8) void {
     out[0] = command.set_pulldowns;
 }
 
-pub fn writeSetPinOutputPacket(out: *[packet.short_command_len]u8, pin: u8, high: bool) Error!void {
+fn validateZifPin(pin: u8) Error!void {
     if (pin == 0 or pin > packet.main_zif_pin_count) return transport.Error.Io;
+}
+
+pub fn writeSetPinOutputPacket(out: *[packet.short_command_len]u8, pin: u8, high: bool) Error!void {
+    try validateZifPin(pin);
     @memset(out, 0);
     out[0] = command.set_pin_output;
     out[1] = @intFromBool(high);
@@ -566,6 +571,16 @@ test "T48 write rejects blocks larger than the catalog write buffer" {
 
     try std.testing.expectError(transport.Error.Io, writeBlock(std.testing.allocator, fake.transport(), device, .code, 0, &.{ 1, 2, 3 }));
     try std.testing.expectEqual(@as(usize, 0), fake.sent.items.len);
+}
+
+test "T48 pin contact check rejects the entire invalid ground list before USB" {
+    for ([_]u8{ 0, packet.main_zif_pin_count + 1 }) |invalid_pin| {
+        var fake = transport.FakeTransport.init(std.testing.allocator, &.{});
+        defer fake.deinit();
+
+        try std.testing.expectError(transport.Error.Io, checkPinContacts(fake.transport(), &.{ 14, invalid_pin }));
+        try std.testing.expectEqual(@as(usize, 0), fake.send_calls);
+    }
 }
 
 test "T48 pin contact check uses pulldowns and always resets drivers" {
