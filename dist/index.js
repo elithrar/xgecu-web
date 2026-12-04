@@ -49,7 +49,7 @@ function s(t) {
 	if (typeof t != "string" || t.length === 0) throw new e("algorithm.xml must be a non-empty string.", "InvalidAlgorithm");
 	let n = /* @__PURE__ */ new Map();
 	return async (e) => {
-		let r = `${e.programmer}:${e.name}:${e.sha256}`, i = n.get(r);
+		let r = `${e.programmer}:${e.name}:${e.size}:${e.sha256}`, i = n.get(r);
 		i || (i = c(t, e), n.set(r, i));
 		try {
 			return (await i).slice();

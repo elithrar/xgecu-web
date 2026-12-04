@@ -24,7 +24,7 @@ pub const ChipId = t48.ChipId;
 pub const JedecRow = t48.JedecRow;
 
 pub fn uploadBitstream(trans: transport.Transport, bitstream: []const u8) Error!void {
-    if (bitstream.len > std.math.maxInt(u32)) return transport.Error.Io;
+    if (bitstream.len == 0 or bitstream.len > std.math.maxInt(u32)) return transport.Error.Io;
     var msg = [_]u8{0} ** packet.bitstream_header_len;
     msg[0] = command.write_bitstream;
     endian.storeInt(msg[4..8], bitstream.len, .little);
@@ -241,6 +241,14 @@ fn rowByteCount(size_bits: u8) usize {
 
 fn validAddressRange(address: u32, len: usize) bool {
     return @as(u64, address) + len <= @as(u64, std.math.maxInt(u32)) + 1;
+}
+
+test "T56 rejects an empty bitstream before any USB transfer" {
+    var fake = transport.FakeTransport.init(std.testing.allocator, &.{});
+    defer fake.deinit();
+
+    try std.testing.expectError(error.Io, uploadBitstream(fake.transport(), &.{}));
+    try std.testing.expectEqual(@as(usize, 0), fake.send_calls);
 }
 
 test "upload T56 bitstream packet" {
