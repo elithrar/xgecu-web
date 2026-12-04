@@ -933,7 +933,9 @@ var O = (e) => typeof e == "object" && !!e && "then" in e && typeof e.then == "f
 			try {
 				try {
 					this.device.opened && this.state.claimed && await this.device.releaseInterface?.(P);
-				} catch {}
+				} catch (t) {
+					if (this.device.opened && !this.state.openedByLibrary && !this.state.poisoned) throw new e("Failed to release USB interface 0.", "WebUSBLifecycleFailed", t);
+				}
 				if (this.state.claimed = !1, this.device.opened && (this.state.openedByLibrary || this.state.poisoned) && await this.device.close(), this.state.poisoned && this.device.opened) throw new e("Failed to close the USB session after hardware cleanup failed. Disconnect USB power, then reload this page before reconnecting.", "WebUSBLifecycleFailed");
 				this.state.openedByLibrary = !1, this.state.references = 0, this.state.sessionEstablished = !1, this.state.detectedProgrammer = void 0, this.closed = !0;
 			} finally {
