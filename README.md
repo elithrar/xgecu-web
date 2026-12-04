@@ -131,6 +131,8 @@ When passing an already-open WebUSB device to `connectProgrammer()`, the SDK pre
 
 ## Zig API
 
+If a T56 block write returns `IncompleteCommandPayload`, the transport has closed because the command endpoint may still expect raw ROM data. Disconnect programmer power before opening a fresh session.
+
 Other Zig programs can import the package module and provide their own transport:
 
 ```zig
