@@ -94,6 +94,8 @@ export function xgecuErrorCodeFromAbi(code: number): XgecuErrorCode {
       return "InvalidAlgorithm";
     case 29:
       return "VerifyRequired";
+    case 30:
+      return "InvalidInput";
     default:
       return "Unknown";
   }

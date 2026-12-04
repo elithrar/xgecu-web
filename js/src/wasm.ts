@@ -1,5 +1,5 @@
 import { waitForCallback } from "./cancellation";
-import { XgecuWebUSBError, xgecuErrorCodeFromAbi } from "./errors";
+import { type XgecuErrorCode, XgecuWebUSBError, xgecuErrorCodeFromAbi } from "./errors";
 import type { DeviceDetail, DeviceListQuery, DeviceSummary, MemoryKind, ProgrammerKind, RomProgressEvent, RomProgressHandler, RomOperationPhase } from "./types";
 
 export interface WasmExports {
@@ -10,6 +10,7 @@ export interface WasmExports {
   mp_result_len(): number;
   mp_last_error_ptr(): number;
   mp_last_error_len(): number;
+  mp_last_error_code?(): number;
   mp_device_list(queryPtr: number, queryLen: number, programmer: number, limit: number): number;
   mp_device_detail(devicePtr: number, deviceLen: number, programmer: number): number;
   mp_programmer_from_system_info(dataPtr: number, dataLen: number): number;
@@ -190,7 +191,7 @@ export class WasmBridge {
             t76AlgorithmPtr,
             t76Algorithm.byteLength
           );
-          if (handle === 0) throw new XgecuWebUSBError(this.lastError() || "Failed to start readROM operation.");
+          if (handle === 0) throw this.startError("Failed to start readROM operation.");
           return this.registerOperation(handle);
         })
       )
@@ -203,7 +204,7 @@ export class WasmBridge {
     return this.withBytes(deviceBytes, (devicePtr) => {
       const handle = this.exports.mp_start_pin_check(programmer, devicePtr, deviceBytes.byteLength);
       if (handle === 0) {
-        throw new XgecuWebUSBError(this.lastError() || "Failed to start pin-contact check.", "PinCheckUnavailable");
+        throw this.startError("Failed to start pin-contact check.", "PinCheckUnavailable");
       }
       return this.registerOperation(handle);
     });
@@ -266,7 +267,7 @@ export class WasmBridge {
               t76AlgorithmPtr,
               t76Algorithm.byteLength
             );
-            if (handle === 0) throw new XgecuWebUSBError(this.lastError() || "Failed to start writeROM operation.");
+            if (handle === 0) throw this.startError("Failed to start writeROM operation.");
             return this.registerOperation(handle);
           })
         )
@@ -402,6 +403,11 @@ export class WasmBridge {
 
   private operationResultBytes(handle: number): Uint8Array {
     return this.memoryBytes(this.exports.mp_operation_result_ptr(handle), this.exports.mp_operation_result_len(handle));
+  }
+
+  private startError(message: string, fallbackCode: XgecuErrorCode = "Unknown"): XgecuWebUSBError {
+    const abiCode = this.exports.mp_last_error_code?.();
+    return new XgecuWebUSBError(this.lastError() || message, abiCode === undefined ? fallbackCode : xgecuErrorCodeFromAbi(abiCode));
   }
 
   private lastError(): string {
