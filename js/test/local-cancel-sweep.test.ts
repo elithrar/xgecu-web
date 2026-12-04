@@ -114,7 +114,7 @@ it("sweeps cancellation across observed transfer classes and transaction epochs"
     indices.set(frame.group, seen);
   }
   const selected = new Set(Array.from(indices.values()).flatMap(xs => [xs[0]!, xs.at(-1)!]));
-  for (const count of frames.keys().map(index => index + 1)) {
+  for (let count = 1; count <= frames.length; count += 1) {
     const attempt = await run(count);
     expect(attempt.error).toBe(count === frames.length ? null : "OperationAborted");
     expect(attempt.frames[count-1]).toEqual(frames[count-1]);
