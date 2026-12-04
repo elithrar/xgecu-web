@@ -141,6 +141,7 @@ export interface USBConfigurationLike {
     readonly interfaces?: readonly USBInterfaceLike[];
 }
 export interface USBInterfaceLike {
+    readonly claimed?: boolean;
     readonly interfaceNumber: number;
     readonly alternate: USBAlternateInterfaceLike;
     readonly alternates: readonly USBAlternateInterfaceLike[];
