@@ -18,7 +18,10 @@ describe("createAlgorithmXmlProvider", () => {
       "H4sIAAAAAAAAE2NgYGAwYjnsycjEzAIAj8SVHQwAAAA="
     ));
 
-    await expect(provider(requirement)).resolves.toEqual(expected);
+    const pending = provider(requirement);
+    requirement.size = 1024;
+    await expect(pending).resolves.toEqual(expected);
+    await expect(provider(requirement)).rejects.toMatchObject({ code: "InvalidAlgorithm" });
   });
 
   it("expands a T76 payload with an odd trailing zero", async () => {

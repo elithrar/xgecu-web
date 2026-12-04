@@ -13,8 +13,9 @@ export function createAlgorithmXmlProvider(xml: string): AlgorithmProvider {
     throw new XgecuWebUSBError("algorithm.xml must be a non-empty string.", "InvalidAlgorithm");
   }
   const cache = new Map<string, Promise<Uint8Array>>();
-  return async (requirement) => {
-    const key = `${requirement.programmer}:${requirement.name}:${requirement.sha256}`;
+  return async (requested) => {
+    const requirement = { ...requested };
+    const key = `${requirement.programmer}:${requirement.name}:${requirement.size}:${requirement.sha256}`;
     let pending = cache.get(key);
     if (!pending) {
       pending = decodeRequirement(xml, requirement);
