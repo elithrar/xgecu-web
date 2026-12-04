@@ -9,6 +9,7 @@ import { LayerCard } from "@cloudflare/kumo/components/layer-card";
 import { Select } from "@cloudflare/kumo/components/select";
 import { Text } from "@cloudflare/kumo/components/text";
 import { createProgrammer } from "xgecu-web";
+import wasmUrl from "xgecu-web/xgecu_web.wasm?url";
 import type { DeviceSummary, ProgrammerConnection, RomProgressEvent, XgecuWebUSB } from "xgecu-web";
 import { closeProgrammerConnection, hasPendingProgrammerCloses, retryProgrammerCloses, subscribeProgrammerCleanup } from "./programmer-cleanup";
 import "@cloudflare/kumo/styles/standalone";
@@ -65,7 +66,7 @@ function App() {
 
   useEffect(() => {
     let cancelled = false;
-    programmerApiPromise ??= createProgrammer();
+    programmerApiPromise ??= createProgrammer({ wasmUrl });
     programmerApiPromise
       .then((created) => {
         if (cancelled) return;
