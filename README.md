@@ -6,6 +6,8 @@ This package is intentionally scoped to T48, T56, and T76 hardware, with a Zig c
 
 The ROM-focused catalog includes specific 28-pin EEPROM and EPROM profiles used in automotive and vintage-computing work. T56 and T76 operations require a user-supplied local algorithm source; vendor payloads are not committed, bundled, downloaded, or redistributed by this project.
 
+Native T48 and T56 [fuse writes](docs/api.md#native-zig-fuse-writes) require a complete fuse-word payload.
+
 ## Install as a dependency
 
 Install the tagged release directly from GitHub until the package is published to the npm registry. Run one of these commands from your application's root:

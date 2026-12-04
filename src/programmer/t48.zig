@@ -266,9 +266,14 @@ pub fn readFuses(trans: transport.Transport, device: Device, kind: FuseKind, ite
     @memcpy(out, msg[8 .. 8 + out.len]);
 }
 
-pub fn writeFuses(trans: transport.Transport, device: Device, kind: FuseKind, items_count: u8, data: []const u8) Error!void {
+pub fn writeFuses(trans: transport.Transport, device: Device, kind: FuseKind, items_count: u8, data: []const u8) transport.Error!void {
     var msg = [_]u8{0} ** packet.fuse_len;
-    if (data.len > msg.len - packet.short_command_len) return transport.Error.Io;
+    if (items_count == 0 or data.len == 0 or data.len > msg.len - packet.short_command_len) return transport.Error.Io;
+    // For config fuses byte 2 is the number of words. For user and lock
+    // fuses it is the number of bytes per word. Both use 1- or 2-byte words.
+    if (data.len % items_count != 0) return transport.Error.Io;
+    const word_size = if (kind == .config) data.len / items_count else items_count;
+    if (word_size > 2) return transport.Error.Io;
     msg[0] = writeFuseCommand(kind);
     msg[1] = device.protocol_id;
     msg[2] = items_count;
@@ -717,6 +722,35 @@ test "read fuses rejects oversized output before sending" {
     var out = [_]u8{0} ** packet.fuse_len;
     try std.testing.expectError(transport.Error.Io, readFuses(fake.transport(), testDevice(), .config, 3, &out));
     try std.testing.expectEqual(@as(usize, 0), fake.sent.items.len);
+}
+
+test "T48 and T56 reject incomplete fuse writes before sending" {
+    const t56 = @import("t56.zig");
+    var fake = transport.FakeTransport.init(std.testing.allocator, &.{});
+    defer fake.deinit();
+
+    inline for (.{ writeFuses, t56.writeFuses }) |write| {
+        const device = testDevice();
+        try std.testing.expectError(transport.Error.Io, write(fake.transport(), device, .config, 2, &.{0xa5}));
+        try std.testing.expectError(transport.Error.Io, write(fake.transport(), device, .config, 2, &.{ 1, 2, 3 }));
+        try std.testing.expectError(transport.Error.Io, write(fake.transport(), device, .config, 1, &.{ 1, 2, 3 }));
+        try std.testing.expectError(transport.Error.Io, write(fake.transport(), device, .lock, 2, &.{0x11}));
+        try std.testing.expectError(transport.Error.Io, write(fake.transport(), device, .user, 3, &.{ 1, 2, 3 }));
+        try std.testing.expectError(transport.Error.Io, write(fake.transport(), device, .user, 1, &.{}));
+        try std.testing.expectError(transport.Error.Io, write(fake.transport(), device, .config, 0, &.{0x11}));
+        try std.testing.expectError(transport.Error.Io, write(fake.transport(), device, .lock, 0, &.{}));
+    }
+    try std.testing.expectEqual(@as(usize, 0), fake.send_calls);
+
+    const data = [_]u8{ 0x12, 0x34, 0xab, 0xcd };
+    inline for (.{ writeFuses, t56.writeFuses }) |write| {
+        inline for (.{ FuseKind.config, FuseKind.lock, FuseKind.user }) |kind| {
+            try write(fake.transport(), testDevice(), kind, 2, &data);
+            const frame = fake.sent.items[fake.sent.items.len - packet.fuse_len ..];
+            try std.testing.expectEqual(@as(u8, 2), frame[2]);
+            try std.testing.expectEqualSlices(u8, &data, frame[8..12]);
+        }
+    }
 }
 
 test "write fuses sends T48 fuse packet with firmware offset" {
