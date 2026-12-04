@@ -299,12 +299,28 @@ export class WasmBridge {
         lastProgress.total === progress.total
       ) return;
       lastProgress = progress;
-      await options.onProgress(progress);
+      const callback = options.onProgress(progress);
+      const signal = options.signal;
+      if (!callback || !signal) {
+        await callback;
+        return;
+      }
+
+      // A stalled observer must not keep the target powered after cancellation.
+      let stopWaiting!: () => void;
+      const aborted = new Promise<void>((resolve) => { stopWaiting = resolve; });
+      if (signal.aborted) stopWaiting();
+      else signal.addEventListener("abort", stopWaiting, { once: true });
+      try {
+        await Promise.race([callback, aborted]);
+      } finally {
+        signal.removeEventListener("abort", stopWaiting);
+      }
     };
 
     try {
       for (;;) {
-        if (options.signal?.aborted) {
+        if (options.signal?.aborted && phaseFromAbi(this.exports.mp_operation_phase(handle)) !== "done") {
           throw new XgecuWebUSBError("Operation aborted.", "OperationAborted");
         }
         const kind = this.exports.mp_operation_next(handle);
