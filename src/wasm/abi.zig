@@ -126,6 +126,7 @@ const Operation = struct {
     erase_num_fuses: u8 = 0,
     erase_pld: u8 = 0,
     verify: bool = false,
+    blank_block_matches: bool = true,
     data: []u8 = &.{},
     verify_data: []u8 = &.{},
     payload: []u8 = &.{},
@@ -842,21 +843,17 @@ fn completeTransfer(op: *Operation, data: []const u8) !void {
                 setShortRead(op, source.len, len);
                 return error.ShortRead;
             }
-            for (source) |byte| {
-                if (byte != op.device.blank_value) return error.TargetNotBlank;
-            }
+            op.blank_block_matches = std.mem.allEqual(u8, source, op.device.blank_value);
             op.offset += len;
             op.state = if (capabilities.forProgrammer(op.programmer).?.status_after_read_block)
                 .blank_send_read_status
-            else if (op.programmer == .t76 and op.offset < memorySize(op.device, op.memory))
-                .blank_recv_read_payload
             else
-                afterBlankReadStatus(op);
+                try afterBlankReadStatus(op);
         },
         .blank_send_read_status => op.state = .blank_recv_read_status,
         .blank_recv_read_status => {
             try checkStatus(op, data);
-            op.state = afterBlankReadStatus(op);
+            op.state = try afterBlankReadStatus(op);
         },
         .send_end_after_blank => {
             op.transaction_open = false;
@@ -1125,8 +1122,10 @@ fn needsT76EarlyUnprotect(op: *Operation) bool {
     return flags.off_protect_before;
 }
 
-fn afterBlankReadStatus(op: *Operation) State {
-    return if (op.offset < memorySize(op.device, op.memory)) .blank_send_read_cmd else .send_end_after_blank;
+fn afterBlankReadStatus(op: *Operation) !State {
+    if (!op.blank_block_matches) return error.TargetNotBlank;
+    if (op.offset == memorySize(op.device, op.memory)) return .send_end_after_blank;
+    return if (op.programmer == .t76) .blank_recv_read_payload else .blank_send_read_cmd;
 }
 
 fn isBlankCheckState(state: State) bool {
@@ -1644,32 +1643,47 @@ test "T56 and T76 Wasm transaction restarts do not re-upload the algorithm" {
     }
 }
 
-test "Wasm non-erasable writes reject a nonblank target" {
-    const device = try catalog.find("M27C64A", .t48);
-    var write_data = [_]u8{0xaa};
-    var op = Operation{
-        .kind = .write,
-        .requested_programmer = .t48,
-        .programmer = .t48,
-        .device = device,
-        .descriptor = device.descriptor(.t48),
-        .memory = .code,
-        .state = .recv_begin_status,
-        .data = &write_data,
-        .erase = false,
-        .skip_id_check = true,
-        .transaction_open = true,
-    };
-    var status = [_]u8{0} ** packet.status_len;
+test "Wasm nonblank read polls status before reporting the target contents" {
+    for ([_]model.Programmer{ .t48, .t56 }) |programmer| {
+        for ([_]anyerror{ error.Overcurrent, error.ProgrammerStatusError, error.TargetNotBlank }) |expected| {
+            const device = try catalog.find("M27C64A", programmer);
+            var write_data = [_]u8{0xaa};
+            var op = Operation{
+                .kind = .write,
+                .requested_programmer = programmer,
+                .programmer = programmer,
+                .device = device,
+                .descriptor = device.descriptor(programmer),
+                .memory = .code,
+                .state = .recv_begin_status,
+                .data = &write_data,
+                .erase = false,
+                .skip_id_check = true,
+                .transaction_open = true,
+            };
+            var status = [_]u8{0} ** packet.status_len;
 
-    try completeTransfer(&op, &status);
-    try expectNextTransfer(&op, .out, endpoints.command, packet.short_command_len);
-    try std.testing.expectEqual(command.read_code, op.command[0]);
-    try completeTransfer(&op, &.{});
-    try expectNextTransfer(&op, .in, endpoints.payload, 512);
-    var target = [_]u8{0xff} ** 512;
-    target[0] = 0;
-    try std.testing.expectError(error.TargetNotBlank, completeTransfer(&op, &target));
+            try completeTransfer(&op, &status);
+            try expectNextTransfer(&op, .out, endpoints.command, packet.short_command_len);
+            try std.testing.expectEqual(command.read_code, op.command[0]);
+            try completeTransfer(&op, &.{});
+            if (programmer == .t48) {
+                try expectNextTransfer(&op, .in, endpoints.payload, 512);
+            } else {
+                try expectNextTransfer(&op, .in, endpoints.command, packet.t56_read_payload_max + packet.t56_read_status_slop);
+            }
+            var target = [_]u8{0xff} ** 512;
+            target[0] = 0;
+            try completeTransfer(&op, target[0..if (programmer == .t48) target.len else packet.t56_read_payload_max]);
+            try expectNextTransfer(&op, .out, endpoints.command, packet.short_command_len);
+            try std.testing.expectEqual(command.request_status, op.command[0]);
+            try completeTransfer(&op, &.{});
+            try expectNextTransfer(&op, .in, endpoints.command, packet.status_len);
+            if (expected == error.Overcurrent) status[12] = 1;
+            if (expected == error.ProgrammerStatusError) status[0] = 1;
+            try std.testing.expectError(expected, completeTransfer(&op, &status));
+        }
+    }
 }
 
 test "Wasm blank check uses a separate write transaction" {
