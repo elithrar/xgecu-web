@@ -208,7 +208,7 @@ export class BrowserXgecuWebUSB implements XgecuWebUSB {
       );
       const algorithms = await loadAlgorithms(this.algorithmProvider, device, algorithmProgrammer);
       const handle = this.wasm.startReadROM({
-        programmer: operation.programmerKind,
+        programmer: programmerForEndpoints(usbDevice, operation.programmerKind, "read"),
         device: operation.device,
         memory: operation.memory,
         skipIdCheck: operation.skipIdCheck,
@@ -311,7 +311,7 @@ export class BrowserXgecuWebUSB implements XgecuWebUSB {
       );
       const algorithms = await loadAlgorithms(this.algorithmProvider, device, algorithmProgrammer);
       const handle = this.wasm.startWriteROM({
-        programmer: writeProgrammerForEndpoints(usbDevice, operation.programmerKind),
+        programmer: programmerForEndpoints(usbDevice, operation.programmerKind, "write"),
         device: operation.device,
         memory: operation.memory,
         data: operation.data,
@@ -441,7 +441,7 @@ async function ensureEndpointAlternate(device: USBDeviceLike): Promise<void> {
   if (hasRequiredEndpoints(usbInterface.alternate)) return;
   const alternate = usbInterface.alternates.find(hasRequiredEndpoints) ??
     (device.productId === T48_T56_PRODUCT_ID
-      ? usbInterface.alternates.find(hasCommandEndpoints)
+      ? usbInterface.alternates.find(hasT48ReadEndpoints) ?? usbInterface.alternates.find(hasCommandEndpoints)
       : undefined);
   if (!alternate) {
     throw new XgecuWebUSBError("USB interface 0 does not expose the required bulk endpoints for this programmer.", "WebUSBLifecycleFailed");
@@ -459,12 +459,18 @@ function hasCommandEndpoints(alternate: Parameters<typeof hasProgrammerEndpoints
   ));
 }
 
-function writeProgrammerForEndpoints(device: USBDeviceLike, requested: ProgrammerKind): ProgrammerKind {
+function hasT48ReadEndpoints(alternate: Parameters<typeof hasProgrammerEndpoints>[0]): boolean {
+  return hasCommandEndpoints(alternate) && alternate.endpoints.some((endpoint) =>
+    endpoint.endpointNumber === 2 && endpoint.direction === "in" && endpoint.type === "bulk"
+  );
+}
+
+function programmerForEndpoints(device: USBDeviceLike, requested: ProgrammerKind, operation: "read" | "write"): ProgrammerKind {
   // Minimal transport adapters may omit descriptors. Browser WebUSB supplies
   // them, so recheck the active alternate after all asynchronous setup.
   const configuration = device.configuration;
   if (!device.opened || configuration?.configurationValue !== DEFAULT_CONFIGURATION) {
-    throw new XgecuWebUSBError("The programmer USB configuration changed before writing.", "WebUSBLifecycleFailed");
+    throw new XgecuWebUSBError("The programmer USB configuration changed before the operation.", "WebUSBLifecycleFailed");
   }
   const isT76 = device.productId === T76_PRODUCT_ID;
   if (requested !== "auto" && (requested === "t76") !== isT76) {
@@ -473,10 +479,11 @@ function writeProgrammerForEndpoints(device: USBDeviceLike, requested: Programme
   if (!configuration.interfaces) return requested;
   const alternate = configuration.interfaces.find((entry) => entry.interfaceNumber === INTERFACE_NUMBER)?.alternate;
   if (alternate && hasProgrammerEndpoints(alternate, device.productId)) return isT76 ? "t76" : requested;
-  // On the shared ID only T56 can write over a command-only alternate.
+  if (!isT76 && operation === "read" && alternate && hasT48ReadEndpoints(alternate)) return requested;
+  // On the shared ID only T56 can operate over a command-only alternate.
   // Pin auto to T56 here: Wasm checks system info before its first BEGIN.
   if (!isT76 && requested !== "t48" && alternate && hasCommandEndpoints(alternate)) return "t56";
-  throw new XgecuWebUSBError("The active USB alternate lacks the bulk endpoints required for writing.", "WebUSBLifecycleFailed");
+  throw new XgecuWebUSBError(`The active USB alternate lacks the bulk endpoints required for a ROM ${operation}.`, "WebUSBLifecycleFailed");
 }
 
 function hasProgrammerEndpoints(
