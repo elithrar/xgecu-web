@@ -15,6 +15,7 @@ const packet = protocol_bytes.packet;
 pub const Error = transport.Error || error{
     Overcurrent,
     ProgrammerStatusError,
+    IncompleteCommandPayload,
 };
 
 pub const Device = t48.Device;
@@ -28,11 +29,15 @@ pub fn uploadBitstream(trans: transport.Transport, bitstream: []const u8) Error!
     var msg = [_]u8{0} ** packet.bitstream_header_len;
     msg[0] = command.write_bitstream;
     endian.storeInt(msg[4..8], bitstream.len, .little);
-    // Header and raw data share EP1. After an ambiguous send, another
-    // command could be interpreted as part of the FPGA payload.
+    sendCommandWithPayload(trans, &msg, bitstream) catch return transport.Error.Io;
+}
+
+fn sendCommandWithPayload(trans: transport.Transport, header: []const u8, payload: []const u8) error{IncompleteCommandPayload}!void {
+    // Both transfers use EP1. After an ambiguous send, another command
+    // could be consumed as raw FPGA or ROM data.
     errdefer trans.close();
-    try trans.send(&msg);
-    try trans.send(bitstream);
+    trans.send(header) catch return error.IncompleteCommandPayload;
+    trans.send(payload) catch return error.IncompleteCommandPayload;
 }
 
 pub fn beginTransaction(trans: transport.Transport, device: Device, bitstream: []const u8) Error!void {
@@ -80,11 +85,9 @@ pub fn writeBlock(trans: transport.Transport, device: Device, kind: model.Memory
     msg[0] = writeCommand(kind);
     endian.storeInt(msg[2..4], data.len, .little);
     endian.storeInt(msg[4..8], address, .little);
-    try trans.send(&msg);
-
     var buffer = [_]u8{0} ** packet.t56_padded_write_payload_max;
     @memcpy(buffer[0..data.len], data);
-    try trans.send(buffer[0..device.write_buffer_size]);
+    try sendCommandWithPayload(trans, &msg, buffer[0..device.write_buffer_size]);
 }
 
 pub fn readFuses(trans: transport.Transport, device: Device, kind: FuseKind, items_count: u8, out: []u8) Error!void {
@@ -363,6 +366,18 @@ test "read and write T56 memory blocks" {
     try writeBlock(fake.transport(), device, .data, 0x20, &.{ 9, 8, 7 });
     try std.testing.expectEqualSlices(u8, &.{ 0x11, 0, 3, 0, 0x20, 0, 0, 0 }, fake.sent.items[8..16]);
     try std.testing.expectEqualSlices(u8, &.{ 9, 8, 7, 0, 0, 0, 0, 0 }, fake.sent.items[16..24]);
+}
+
+test "incomplete T56 write payload quarantines the transport" {
+    const device = @import("../catalog/generated.zig").devices[0].descriptor(.t56);
+    for ([_]usize{ 1, 2 }) |failed_send| {
+        var fake = transport.FakeTransport.init(std.testing.allocator, &.{});
+        defer fake.deinit();
+        fake.short_send_call = failed_send;
+        try std.testing.expectError(error.IncompleteCommandPayload, writeBlock(fake.transport(), device, .code, 0, &.{0xa5}));
+        try std.testing.expectEqual(@as(usize, 1), fake.close_count);
+        try std.testing.expectEqual(failed_send, fake.send_calls);
+    }
 }
 
 test "T56 read accepts missing trailer but rejects a short payload" {
