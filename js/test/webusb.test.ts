@@ -497,6 +497,67 @@ describe("BrowserXgecuWebUSB", () => {
     }
   });
 
+  it("selects a T48 read-capable alternate when no alternate supports writing", async () => {
+    const device = new FakeDevice();
+    const command = {
+      alternateSetting: 0,
+      endpoints: [
+        { endpointNumber: 1, direction: "in", type: "bulk" },
+        { endpointNumber: 1, direction: "out", type: "bulk" },
+      ],
+    } as const;
+    const readable = {
+      alternateSetting: 1,
+      endpoints: [...command.endpoints, { endpointNumber: 2, direction: "in", type: "bulk" }],
+    } as const;
+    device.configuration = { configurationValue: 1, interfaces: [{ interfaceNumber: 0, alternate: command, alternates: [command, readable] }] };
+    const wasm = fakeWasm();
+    const api = new BrowserXgecuWebUSB(wasm, fakeUsb(device));
+    const programmer = await api.connectProgrammer(device);
+    try {
+      expect(device.selectAlternateInterface).toHaveBeenCalledWith(0, 1);
+      await expect(api.readROM({ programmer, programmerKind: "t48", device: "AT28C64B" })).resolves.toHaveLength(8192);
+    } finally {
+      await programmer.close();
+    }
+  });
+
+  it.each(["auto", "t48"] as const)("blocks a %s T48 read before BEGIN when payload IN is absent", async (programmerKind) => {
+    const device = new FakeDevice();
+    const command = {
+      alternateSetting: 0,
+      endpoints: [
+        { endpointNumber: 1, direction: "in", type: "bulk" },
+        { endpointNumber: 1, direction: "out", type: "bulk" },
+        { endpointNumber: 2, direction: "out", type: "bulk" },
+      ],
+    } as const;
+    device.configuration = { configurationValue: 1, interfaces: [{ interfaceNumber: 0, alternate: command, alternates: [command] }] };
+    const info = new Uint8Array(80);
+    info[4] = 1;
+    info[6] = 7;
+    device.in = [info];
+    const transferIn = device.transferIn.bind(device);
+    device.transferIn = (ep, length) => {
+      if (ep === 2) throw new Error("Endpoint 2 IN is absent");
+      return transferIn(ep, length);
+    };
+    vi.stubGlobal("fetch", async () => new Response(readFileSync(new URL("../../dist/xgecu_web.wasm", import.meta.url))));
+    try {
+      const api = await createProgrammer({ usb: fakeUsb(device) });
+      const programmer = await api.connectProgrammer(device);
+      try {
+        const error = await api.readROM({ programmer, programmerKind, device: "AT28C64B" }).catch((e: unknown) => e);
+        expect(device.out.map(({ data }) => data[0])).not.toContain(0x03);
+        expect(error).toMatchObject({ code: programmerKind === "auto" ? "ProgrammerMismatch" : "WebUSBLifecycleFailed" });
+      } finally {
+        await programmer.close();
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("selects the T76 alternate with endpoint 5 OUT and endpoint 2 IN", async () => {
     const device = new FakeDevice();
     device.productId = 0x1a86;
