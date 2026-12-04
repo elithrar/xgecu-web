@@ -39,7 +39,8 @@ function App() {
   const [writeImage, setWriteImage] = useState<Uint8Array | null>(null);
   const [downloadUrl, setDownloadUrl] = useState<string | undefined>();
   const [skipIdCheck, setSkipIdCheck] = useState(false);
-  const [contactsBlocked, setContactsBlocked] = useState(false);
+  const [failedContactTargets, setFailedContactTargets] = useState<ReadonlySet<string>>(() => new Set());
+  const contactsBlocked = failedContactTargets.has(selectedDevice);
   const [confirmWrite, setConfirmWrite] = useState(false);
   const [status, setStatus] = useState("Loading Wasm...");
   const [busy, setBusy] = useState(false);
@@ -141,7 +142,6 @@ function App() {
     setBackup(null);
     setWriteImage(null);
     setConfirmWrite(false);
-    setContactsBlocked(false);
   }, [selectedDevice]);
 
   async function connect() {
@@ -174,7 +174,7 @@ function App() {
       programmerRef.current = connection;
       setProgrammer(connection);
       pendingConnection.current = null;
-      setContactsBlocked(false);
+      setFailedContactTargets(new Set());
       setBackup(null);
       setWriteImage(null);
       setConfirmWrite(false);
@@ -298,7 +298,7 @@ function App() {
   async function checkPins() {
     if (!api || !programmer || !hardwareReady || !selectedSummary?.supportsPinCheck || activeToken.current) return;
     // Reseating the chip can invalidate the previous backup and write approval.
-    setContactsBlocked(true);
+    setFailedContactTargets((targets) => new Set(targets).add(selectedDevice));
     setBackup(null);
     setConfirmWrite(false);
     const token = Symbol("pin-check");
@@ -322,7 +322,11 @@ function App() {
       activeOperation.current = operation;
       const result = await operation;
       if (result.passed) {
-        setContactsBlocked(false);
+        setFailedContactTargets((targets) => {
+          const remaining = new Set(targets);
+          remaining.delete(selectedDevice);
+          return remaining;
+        });
         setStatus(`Contact check passed on ${result.checkedPins.length} device pins.`);
       } else {
         setStatus(`Check contact on device pins: ${result.badPins.join(", ")}.`);
