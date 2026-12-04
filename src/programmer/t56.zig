@@ -125,8 +125,30 @@ pub fn getChipId(trans: transport.Transport, chip_id_bytes_count: u8) Error!Chip
     return .{ .id_type = id_type, .value = value };
 }
 
-pub fn spiAutodetect(trans: transport.Transport, package_pins: u8) t48.Error!u32 {
-    return t48.spiAutodetect(trans, package_pins);
+/// Legacy callers cannot supply the package-specific FPGA algorithm.
+pub fn spiAutodetect(trans: transport.Transport, package_pins: u8) SpiAutodetectError!u32 {
+    return spiAutodetectWithAlgorithm(trans, package_pins, null);
+}
+
+pub const SpiAutodetectError = Error || error{ AlgorithmUnavailable, InvalidAlgorithm };
+
+/// Probe an 8- or 16-pin SPI device using the corresponding decoded, padded
+/// Xgpro V12.90 bitstream. Validate it before sending the first USB packet.
+pub fn spiAutodetectWithAlgorithm(trans: transport.Transport, package_pins: u8, bitstream: ?[]const u8) SpiAutodetectError!u32 {
+    const spi = @import("spi_autodetect.zig");
+    const package_type = try spi.packageType(package_pins);
+    const bytes = bitstream orelse return error.AlgorithmUnavailable;
+    const required_size: usize = if (package_type == .dip8) 50176 else 49152;
+    if (bytes.len != required_size) return error.InvalidAlgorithm;
+    const expected: []const u8 = if (package_type == .dip8) // SPI25F11 / SPI25F21
+        "840e62f567775d87d4174bff548e79c4d2caaf0191aeecb0325aff22f0f967b4"
+    else
+        "2b6c1c5c1d00b632b24a9b1a9f27270b466a0a8e3ce410cf09ee74169ca29069";
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(bytes, &digest, .{});
+    if (!std.mem.eql(u8, &std.fmt.bytesToHex(digest, .lower), expected)) return error.InvalidAlgorithm;
+    try uploadBitstream(trans, bytes);
+    return spi.probe(trans, package_type, packet.t56_autodetect_response_len);
 }
 
 pub fn erase(trans: transport.Transport, num_fuses: u8, pld: u8) Error!void {
@@ -561,5 +583,16 @@ test "T56 empty read is rejected before sending a command" {
     defer fake.deinit();
 
     try std.testing.expectError(transport.Error.Io, readBlock(fake.transport(), .code, 0, &.{}));
+    try std.testing.expectEqual(@as(usize, 0), fake.send_calls);
+}
+
+test "SPI autodetect rejects an incorrect FPGA payload before USB" {
+    var fake = transport.FakeTransport.init(std.testing.allocator, &.{});
+    defer fake.deinit();
+
+    const wrong_bytes = [_]u8{0} ** 50176;
+    try std.testing.expectError(error.InvalidAlgorithm, spiAutodetectWithAlgorithm(fake.transport(), 8, &wrong_bytes));
+    try std.testing.expectError(error.InvalidAlgorithm, spiAutodetectWithAlgorithm(fake.transport(), 16, &wrong_bytes));
+    try std.testing.expectError(transport.Error.Io, spiAutodetectWithAlgorithm(fake.transport(), 14, &wrong_bytes));
     try std.testing.expectEqual(@as(usize, 0), fake.send_calls);
 }

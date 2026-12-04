@@ -160,6 +160,8 @@ defer allocator.free(bytes);
 
 Browser builds use a static catalog generated from `data/catalog.json` into `src/catalog/generated.zig`.
 
+The native Zig SPI autodetect probe supports 8- and 16-pin packages. T56 callers must provide the matching SPI25F11 or SPI25F21 algorithm through `spiAutodetectWithAlgorithm`. See [the native API](docs/api.md#native-zig-spi-autodetection).
+
 Each `DeviceRecord` contains the sourced protocol, voltage, package, timing, buffer, erase, ID, and pin-map fields needed by the applicable programmer. T56 and T76 entries contain only an algorithm name, decoded size, and SHA-256 requirement. Algorithm bytes never enter the catalog or generated bundle.
 
 To update the catalog:
