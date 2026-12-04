@@ -203,7 +203,9 @@ function validatePinCheck(pinCheck, device, label) {
     requiredArray(pinCheck, key, `${label}.pinCheck`);
     if (new Set(pinCheck[key]).size !== pinCheck[key].length) throw new Error(`${label}.pinCheck.${key} contains duplicates`);
     for (const [index, pin] of pinCheck[key].entries()) {
-      numberInRange(pin, `${label}.pinCheck.${key}[${index}]`, 40, 1);
+      if (!Number.isInteger(pin) || pin < 1 || pin > 40) {
+        throw new Error(`${label}.pinCheck.${key}[${index}] must be an integer from 1 to 40`);
+      }
       if (pin > half && pin <= 40 - half) throw new Error(`${label}.pinCheck.${key}[${index}] is outside the package ZIF positions`);
     }
   }
