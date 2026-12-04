@@ -2409,3 +2409,83 @@ test "auto pin check on T56 fails as unavailable before requesting an algorithm"
     info[6] = 6;
     try std.testing.expectError(error.PinCheckUnavailable, completeTransfer(&op, &info));
 }
+
+test "fleet T56 simulated ROM transaction safety trace" {
+    const target = try catalog.find("AT28C64B", .t56);
+    const sig = [_]u8{0x5a} ** 512;
+    var fixture = target;
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(&sig, &digest, .{});
+    fixture.t56_algorithm = .{ .name = "FIXTURE", .size = sig.len, .sha256 = digest };
+    var checked: usize = 0;
+    for ([_]?State{ null, .recv_begin_status, .recv_erase, .recv_second_status, .blank_recv_read_status, .recv_post_blank_status, .recv_protect_off_status, .recv_write_status, .recv_verify_begin_status, .verify_recv_read_status, .recv_protect_on_status }) |fail_at| {
+        for ([_]usize{ 0, 12 }) |fault_index| {
+            var firmware = sig;
+            var data = [_]u8{0x55} ** 8192;
+            var op = Operation{ .kind = .write, .requested_programmer = .t56, .descriptor = fixture.descriptor(.t56), .device = fixture, .memory = .code, .data = &data, .erase = true, .verify = true, .unprotect_before = true, .protect_after = true, .t56_algorithm = &firmware };
+            defer if (op.payload.len != 0) allocator().free(op.payload);
+            defer if (op.verify_data.len != 0) allocator().free(op.verify_data);
+            var written: usize = 0;
+            var readback: usize = 0;
+            var blank: usize = 0;
+            var uploaded: usize = 0;
+            var injected = false;
+            while (true) {
+                const frame = try nextTransfer(&op);
+                if (frame.kind == .done or frame.kind == .failed) break;
+                try std.testing.expectEqual(@as(u8, 1), frame.endpoint);
+                var reply = [_]u8{0} ** 96;
+                const received: usize = if (frame.kind == .in) frame.len else 0;
+                switch (op.state) {
+                    .recv_info => {
+                        reply[4] = 1;
+                        reply[6] = 6;
+                    },
+                    .send_t56_bitstream_payload => {
+                        try std.testing.expectEqual(@as(u32, 512), frame.len);
+                        uploaded += 1;
+                    },
+                    .send_write_payload => {
+                        try std.testing.expectEqual(@as(u32, 128), frame.len);
+                        written += frame.len;
+                    },
+                    .blank_recv_read_payload, .verify_recv_read_payload => {
+                        try std.testing.expectEqual(@as(u32, 80), frame.len);
+                        if (op.state == .blank_recv_read_payload) {
+                            blank += 64;
+                            @memset(reply[0..64], 0xff);
+                        } else {
+                            readback += 64;
+                            @memset(reply[0..64], 0x55);
+                        }
+                        @memset(reply[64..80], 0xae);
+                    },
+                    else => {},
+                }
+                if (fail_at != null and fail_at.? == op.state) {
+                    reply[fault_index] = 1;
+                    try std.testing.expectError(if (fault_index == 12) error.Overcurrent else error.ProgrammerStatusError, completeTransfer(&op, reply[0..received]));
+                    op.state = cleanupState(&op);
+                    const cleanup = try nextTransfer(&op);
+                    try std.testing.expectEqual(State.send_abort_end, op.state);
+                    try std.testing.expectEqual(@as(u32, 8), cleanup.len);
+                    try std.testing.expectEqual(@as(u8, 4), op.command[0]);
+                    try completeTransfer(&op, &.{});
+                    try std.testing.expectEqual(State.failed, op.state);
+                    try std.testing.expect(!op.transaction_open);
+                    injected = true;
+                    break;
+                }
+                try completeTransfer(&op, reply[0..received]);
+            }
+            try std.testing.expectEqual(fail_at != null, injected);
+            try std.testing.expectEqual(@as(usize, 1), uploaded);
+            if (fail_at == null) {
+                try std.testing.expectEqual(data.len, blank);
+                try std.testing.expectEqual(data.len, written);
+                try std.testing.expectEqual(data.len, readback);
+            } else checked += 1;
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 20), checked);
+}

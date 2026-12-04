@@ -316,3 +316,85 @@ describe("M27C256B@DIP28 for -10F1 and -12F1 UV parts", () => {
     expect(fake.commands.at(-1)).toBe(0x04);
   });
 });
+
+it.each(t48Targets)("reports final nonblank block overcurrent for $name", async (target) => {
+  const api = await bridge();
+  const fake = t48({
+    size: target.codeMemorySize,
+    chipId: target.chipId,
+    initialByte: 0xff,
+    failedErase: true,
+  });
+  fake.memory[fake.memory.length - 1] = 0;
+
+  const transfer = async (request: UsbTransfer) => {
+    const response = await fake.transfer(request);
+    if (response && request.endpoint === 1 && fake.commands.at(-1) === 0x39 && fake.blankCoverage.at(-1) === 1) {
+      response[12] = 1;
+    }
+    return response;
+  };
+  const operation = api.startWriteROM({
+    ...writeOptions, device: target.name, erase: target.canErase, data: new Uint8Array(target.codeMemorySize),
+  });
+  await expect(api.runOperation(operation, transfer)).rejects.toMatchObject({ code: "Overcurrent" });
+  expect(fake.commands.slice(-2)).toEqual([0x39, 0x04]);
+  expect(fake.writes).toHaveLength(0);
+});
+
+it.each(t48Targets)("ends the transaction after each injected status fault on $name", async (target) => {
+  const api = await bridge();
+
+  async function run(fault?: { responseNumber: number; byte: 0 | 12 }) {
+    const fake = t48({ size: target.codeMemorySize, chipId: target.chipId, initialByte: 0xff });
+    const phases: string[] = [];
+    const cleanupTransfers: Array<{ direction: string; endpoint: number; command?: number }> = [];
+    let injected = false;
+
+    const transfer = async (request: UsbTransfer) => {
+      const response = await fake.transfer(request);
+      const command = fake.commands.at(-1);
+      const precedingCommand = fake.commands.at(-2);
+      if (injected) cleanupTransfers.push({ direction: request.direction, endpoint: request.endpoint, command });
+      if (response && request.endpoint === 1 && (command === 0x39 || command === 0x0e)) {
+        let phase = String(precedingCommand);
+        if (command === 0x0e) phase = "erase";
+        else if (precedingCommand === 0x0d) phase = fake.writes.length ? "verify" : "blank";
+        phases.push(phase);
+        if (fault && phases.length === fault.responseNumber) {
+          response[fault.byte] = 1;
+          injected = true;
+        }
+      }
+      return response;
+    };
+    const operation = api.startWriteROM({
+      ...writeOptions,
+      device: target.name,
+      data: new Uint8Array(target.codeMemorySize),
+      erase: target.canErase,
+      unprotectBefore: target.supportsUnprotect,
+      protectAfter: target.supportsProtect,
+    });
+    const pending = api.runOperation(operation, transfer);
+    if (fault) {
+      await expect(pending).rejects.toMatchObject({
+        code: fault.byte === 12 ? "Overcurrent" : "ProgrammerStatusError",
+      });
+      expect(cleanupTransfers).toEqual([{ direction: "out", endpoint: 1, command: 0x04 }]);
+    } else {
+      await pending;
+    }
+    return phases;
+  }
+
+  const phases = await run();
+  const responseNumbers = new Set<number>();
+  for (const phase of new Set(phases)) {
+    responseNumbers.add(phases.indexOf(phase) + 1);
+    responseNumbers.add(phases.lastIndexOf(phase) + 1);
+  }
+  for (const responseNumber of responseNumbers) {
+    for (const byte of [0, 12] as const) await run({ responseNumber, byte });
+  }
+});
