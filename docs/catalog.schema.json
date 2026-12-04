@@ -84,6 +84,7 @@
           "writeBufferSize": { "$ref": "#/$defs/uint" },
           "flagsRaw": { "$ref": "#/$defs/uint" },
           "canErase": { "type": "boolean" },
+          "requiresBlankBeforeWrite": { "type": "boolean" },
           "canAdjustClock": { "type": "boolean" },
           "chipId": { "$ref": "#/$defs/uint" },
           "chipIdBytesCount": { "$ref": "#/$defs/uint" },
