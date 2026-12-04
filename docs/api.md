@@ -240,7 +240,7 @@ const data = await api.readROM({
 The returned `Uint8Array` length is the catalogued memory size for the selected memory region.
 Leave `skipIdCheck` at its default `false` unless you have an independent target-identification step.
 Pass an `AbortSignal` as `signal` to cancel before the next USB transfer.
-Progress callbacks are emitted when the public phase, offset, or total changes; internal USB transfers that leave all three values unchanged do not produce duplicate events. Async callbacks are awaited, and a rejected callback aborts the operation. Cancellation stops waiting for a pending callback so the programmer can run its cleanup. Once the final transfer succeeds and the operation reaches the done phase, cancellation preserves its completed result.
+Progress callbacks are emitted when the public phase, offset, or total changes; internal USB transfers that leave all three values unchanged do not produce duplicate events. Async callbacks are awaited, and a rejected callback aborts the operation. Cancellation stops waiting for a pending progress callback or local algorithm provider so the programmer can run its cleanup. If programmer identification is already in flight, the library consumes the response before releasing the connection. Once the final transfer succeeds and the operation reaches the done phase, cancellation preserves its completed result.
 
 ## `checkPinContacts(options)`
 
