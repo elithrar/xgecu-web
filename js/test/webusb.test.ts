@@ -923,6 +923,46 @@ describe("BrowserXgecuWebUSB", () => {
     await expect(api.writeROM({ programmer, device: "AT28C64B", data: new Uint8Array(8192), eraseNumFuses: 1.5 })).rejects.toMatchObject({ code: "InvalidInput" });
   });
 
+  it.each([
+    ["read", "before"], ["read", "during"], ["write", "before"], ["write", "during"],
+  ] as const)("honors %s cancellation %s the algorithm probe", async (operation, timing) => {
+    vi.stubGlobal("fetch", async () => new Response(readFileSync(new URL("../../dist/xgecu_web.wasm", import.meta.url))));
+    try {
+      const device = new FakeDevice();
+      const info = new Uint8Array(80);
+      info[4] = 1;
+      info[6] = 6;
+      device.in = [info];
+      const provider = vi.fn(async () => new Uint8Array(0));
+      const api = await createProgrammer({ usb: fakeUsb(device), algorithmProvider: provider });
+      const programmer = await api.connectProgrammer(device);
+      try {
+        const controller = new AbortController();
+        if (timing === "during") {
+          const send = device.transferOut.bind(device);
+          vi.spyOn(device, "transferOut").mockImplementationOnce(async (endpoint, data) => {
+            const result = await send(endpoint, data);
+            controller.abort();
+            return result;
+          });
+        }
+        const options = { programmer, device: "AT28C64B", signal: controller.signal };
+        const pending = operation === "read"
+          ? api.readROM(options)
+          : api.writeROM({ ...options, data: new Uint8Array(8192) });
+        if (timing === "before") controller.abort();
+        await expect(pending).rejects.toMatchObject({ code: "OperationAborted" });
+        expect(device.out).toEqual(timing === "before" ? [] : [{ endpoint: 1, data: new Uint8Array(5) }]);
+        expect(device.in).toHaveLength(timing === "before" ? 1 : 0);
+        expect(provider).not.toHaveBeenCalled();
+      } finally {
+        await programmer.close();
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("does not open a device for a pre-aborted operation", async () => {
     const device = new FakeDevice();
     const api = new BrowserXgecuWebUSB(fakeWasm(), fakeUsb(device));
