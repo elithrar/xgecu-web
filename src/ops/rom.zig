@@ -532,7 +532,7 @@ test "readROM reports chip ID mismatch before reading payload" {
     try std.testing.expectEqual(@as(usize, 0), fake.payload_sent.items.len);
 }
 
-test "writeROM uses T48 write status and verify sequence" {
+test "writeROM uses T48 write status and accepts all logical verify bytes in a short packet" {
     var response = [_]u8{0} ** 80;
     response[4] = 1;
     response[5] = 2;
@@ -542,10 +542,8 @@ test "writeROM uses T48 write status and verify sequence" {
     @memcpy(response[24..32], "T48CODE!");
     @memcpy(response[32..54], "SERIAL-T48-00000000000");
     const write_data = [_]u8{ 0x12, 0x34, 0x56, 0x78 };
-    var verify_payload = [_]u8{0} ** protocol_bytes.packet.t48_min_read_payload_len;
-    @memcpy(verify_payload[0..write_data.len], &write_data);
     var fake = transport_mod.FakeTransport.init(std.testing.allocator, &response);
-    fake.payload_response = &verify_payload;
+    fake.payload_response = &write_data;
     defer fake.deinit();
 
     try writeROM(std.testing.allocator, fake.transport(), "AT28C64B", &write_data, .{ .programmer = .t48, .erase = false, .skip_id_check = true });
@@ -557,6 +555,7 @@ test "writeROM uses T48 write status and verify sequence" {
     try std.testing.expectEqual(protocol_bytes.command.end_transaction, fake.sent.items[93]);
     try std.testing.expectEqual(protocol_bytes.command.begin_transaction, fake.sent.items[101]);
     try std.testing.expectEqual(protocol_bytes.command.read_code, fake.sent.items[173]);
+    try std.testing.expectEqual(protocol_bytes.packet.t48_min_read_payload_len, fake.last_read_payload_len);
 }
 
 test "writeROM reports verify mismatch for T48" {

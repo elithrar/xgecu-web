@@ -145,7 +145,7 @@ pub fn readBlock(trans: transport.Transport, kind: model.MemoryKind, address: u3
     try trans.send(&msg);
     if (out.len < packet.t48_min_read_payload_len) {
         var frame: [packet.t48_min_read_payload_len]u8 = undefined;
-        try trans.readPayload(&frame, 0);
+        try trans.readPayloadAtLeast(&frame, 0, out.len);
         @memcpy(out, frame[0..out.len]);
     } else {
         try trans.readPayload(out, 0);
@@ -534,6 +534,15 @@ test "read and write block use T48 commands and payload API" {
     try std.testing.expectEqualSlices(u8, &expected, fake.payload_sent.items[0..expected.len]);
     try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 0 }, fake.payload_sent.items[4..]);
     try std.testing.expectEqual(@as(u8, command.write_data), fake.sent.items[8]);
+}
+
+test "T48 padded read still requires all logical bytes" {
+    var fake = transport.FakeTransport.init(std.testing.allocator, &.{});
+    defer fake.deinit();
+    fake.payload_response = &.{ 0x12, 0x34, 0x56 };
+    var out = [_]u8{0xff} ** 4;
+    try std.testing.expectError(transport.Error.Io, readBlock(fake.transport(), .code, 0, &out));
+    try std.testing.expectEqualSlices(u8, &.{ 0xff, 0xff, 0xff, 0xff }, &out);
 }
 
 test "T48 blocks reject address ranges that cross 32-bit memory" {

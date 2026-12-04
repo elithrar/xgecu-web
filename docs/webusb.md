@@ -26,7 +26,7 @@ Endpoint mapping:
 | Payload in | `transferIn(2, length)` for T48 and T76 payloads |
 | T76 payload out | `transferOut(5, frame)` |
 
-T48 write commands retain the logical byte count but endpoint 2 payloads are padded to the catalogued write-buffer size. T48 reads shorter than 64 bytes request a 64-byte USB frame and consume only the logical byte count, matching minipro and T48 firmware behavior.
+T48 write commands retain the logical byte count but endpoint 2 payloads are padded to the catalogued write-buffer size. T48 reads shorter than 64 bytes request a 64-byte USB buffer. Native Zig and Wasm accept a short packet only when it contains every logical byte.
 T56 block reads and writes use endpoint 1 according to the current protocol implementation. T56 reads are capped to the protocol payload window before the extra status trailer is requested.
 T76 sends one 16-byte initializer before a code-memory read or write sequence. Consecutive reads arrive on endpoint 2; each write block is a 16-byte header plus data on endpoint 5. T76 does not use per-block status polling.
 When WebUSB descriptors are available, connection setup selects the model-specific bulk endpoint set. T48/T56 retains an endpoint 1-only fallback because those models share a USB product ID and T56 moves block payloads over the command endpoint.
