@@ -475,6 +475,8 @@ async function ensureEndpointAlternate(device: USBDeviceLike): Promise<void> {
   }
   if (alternate.alternateSetting === usbInterface.alternate.alternateSetting) return;
   if (!device.selectAlternateInterface) {
+    // A fixed-alternate adapter can still operate a T56 over the active command endpoints.
+    if (device.productId === T48_T56_PRODUCT_ID && hasCommandEndpoints(usbInterface.alternate)) return;
     throw new XgecuWebUSBError("USB interface 0 requires an unsupported alternate setting.", "WebUSBLifecycleFailed");
   }
   await lifecycle("select USB interface 0 alternate", () => device.selectAlternateInterface!(INTERFACE_NUMBER, alternate.alternateSetting));

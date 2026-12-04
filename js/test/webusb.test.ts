@@ -528,7 +528,7 @@ describe("BrowserXgecuWebUSB", () => {
     expect(device.selectAlternateInterface).toHaveBeenCalledWith(0, 1);
   });
 
-  it("uses the active command-only alternate when the adapter returns fresh descriptor objects", async () => {
+  it.each(["none", "command", "full"] as const)("uses the active command-only alternate despite fresh descriptors (earlier alternate: %s)", async (earlier) => {
     const device = new FakeDevice();
     const active = {
       alternateSetting: 3,
@@ -537,9 +537,20 @@ describe("BrowserXgecuWebUSB", () => {
         { endpointNumber: 1, direction: "out", type: "bulk" }
       ]
     } as const;
+    const other = {
+      alternateSetting: 0,
+      endpoints: earlier === "full" ? [...active.endpoints,
+        { endpointNumber: 2, direction: "in", type: "bulk" } as const,
+        { endpointNumber: 2, direction: "out", type: "bulk" } as const
+      ] : active.endpoints
+    };
     device.configuration = {
       configurationValue: 1,
-      interfaces: [{ interfaceNumber: 0, alternate: active, alternates: [{ ...active }] }]
+      interfaces: [{
+        interfaceNumber: 0,
+        alternate: active,
+        alternates: earlier === "none" ? [{ ...active }] : [other, { ...active }]
+      }]
     };
     Object.defineProperty(device, "selectAlternateInterface", { value: undefined });
     const api = new BrowserXgecuWebUSB(fakeWasm(), fakeUsb(device));
