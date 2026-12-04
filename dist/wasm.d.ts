@@ -90,6 +90,8 @@ export declare class WasmBridge {
     disposeOperation(handle: WasmOperationHandle): void;
     runOperation(token: WasmOperationHandle, performTransfer: UsbTransferHandler, options?: RunOperationOptions): Promise<Uint8Array>;
     memoryBytes(ptr: number, len: number): Uint8Array;
+    private completeInput;
+    private stableBytes;
     private withBytes;
     private resultBytes;
     private operationResultBytes;
