@@ -3,6 +3,7 @@
 const std = @import("std");
 const endian = @import("../core/endian.zig");
 const logic = @import("../core/logic.zig");
+const logic_vector = @import("logic_vector.zig");
 const model = @import("../core/model.zig");
 const capabilities = @import("capabilities.zig");
 const protocol_bytes = @import("protocol_bytes.zig");
@@ -222,7 +223,7 @@ fn checkResponseValidation(validation: capabilities.ResponseValidation) Error!vo
 }
 
 pub fn testLogicVector(trans: transport.Transport, vcc_index: u8, pull_down: bool, pin_count: u16, vector_index: u32, states: []const logic.State, out: []u8) t48.Error!void {
-    return t48.testLogicVector(trans, vcc_index, pull_down, pin_count, vector_index, states, out);
+    return logic_vector.transfer(trans, vcc_index, pull_down, pin_count, vector_index, states, out);
 }
 
 fn readCommand(kind: model.MemoryKind) u8 {
@@ -595,4 +596,15 @@ test "SPI autodetect rejects an incorrect FPGA payload before USB" {
     try std.testing.expectError(error.InvalidAlgorithm, spiAutodetectWithAlgorithm(fake.transport(), 16, &wrong_bytes));
     try std.testing.expectError(transport.Error.Io, spiAutodetectWithAlgorithm(fake.transport(), 14, &wrong_bytes));
     try std.testing.expectEqual(@as(usize, 0), fake.send_calls);
+}
+
+test "logic vector preflight keeps the T56 48-pin layout" {
+    const states = [_]logic.State{.x} ** 48;
+    var out: [states.len]u8 = undefined;
+    var fake = transport.FakeTransport.init(std.testing.allocator, &([_]u8{0} ** packet.logic_vector_len));
+    defer fake.deinit();
+    try testLogicVector(fake.transport(), 3, false, 48, 0, &states, &out);
+    try std.testing.expectEqualSlices(u8, &.{ command.logic_ic_test_vector, 3, 48, 0 }, fake.sent.items[0..4]);
+    try std.testing.expectError(transport.Error.Io, testLogicVector(fake.transport(), 0x80, false, 48, 0, &states, &out));
+    try std.testing.expectEqual(@as(usize, 1), fake.send_calls);
 }

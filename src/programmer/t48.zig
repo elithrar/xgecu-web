@@ -3,6 +3,7 @@
 const std = @import("std");
 const endian = @import("../core/endian.zig");
 const logic = @import("../core/logic.zig");
+const logic_vector = @import("logic_vector.zig");
 const model = @import("../core/model.zig");
 const capabilities = @import("capabilities.zig");
 const protocol_bytes = @import("protocol_bytes.zig");
@@ -366,22 +367,8 @@ fn checkResponseValidation(validation: capabilities.ResponseValidation) Error!vo
 }
 
 pub fn testLogicVector(trans: transport.Transport, vcc_index: u8, pull_down: bool, pin_count: u16, vector_index: u32, states: []const logic.State, out: []u8) Error!void {
-    // Logic VCC codes 0..3 select 5, 3.3, 2.5, and 1.8 V. Bit 7 controls the pull direction.
-    if (vcc_index > 3) return transport.Error.Io;
-    const pin_len: usize = pin_count;
-    if (states.len < pin_len or out.len < pin_len or pin_count > 48) return Error.ShortVector;
-    var msg = [_]u8{0xff} ** packet.logic_vector_len;
-    msg[0] = command.logic_ic_test_vector;
-    msg[1] = vcc_index;
-    if (pull_down) msg[1] |= 0x80;
-    endian.storeInt(msg[2..4], pin_count, .little);
-    endian.storeInt(msg[4..8], vector_index, .little);
-    try logic.packNibbles(msg[8..], states[0..pin_len]);
-    try trans.send(&msg);
-    const received = try trans.recv(&msg);
-    if (received < 8 + (pin_len + 1) / 2) return transport.Error.Io;
-    if (msg[1] != 0) return Error.Overcurrent;
-    try logic.unpackNibbles(out, msg[8..], pin_len);
+    if (pin_count < 2 or pin_count % 2 != 0 or pin_count > packet.main_zif_pin_count) return Error.ShortVector;
+    return logic_vector.transfer(trans, vcc_index, pull_down, pin_count, vector_index, states, out);
 }
 
 fn readCommand(kind: model.MemoryKind) u8 {
@@ -917,4 +904,18 @@ test "logic vector rejects unsupported voltage indices before sending a command"
     try std.testing.expectEqual(@as(usize, 0), fake.send_calls);
     try testLogicVector(fake.transport(), 3, true, states.len, 0, &states, &out);
     try std.testing.expectEqual(@as(u8, 0x83), fake.sent.items[1]);
+}
+
+test "logic vector preflight rejects incompatible T48 package sizes" {
+    const states = [_]logic.State{.x} ** 48;
+    var out: [states.len]u8 = undefined;
+    var fake = transport.FakeTransport.init(std.testing.allocator, &([_]u8{0} ** packet.logic_vector_len));
+    defer fake.deinit();
+
+    for ([_]u16{ 42, 48, 39, 1, 0 }) |pins| {
+        try std.testing.expectError(Error.ShortVector, testLogicVector(fake.transport(), 1, false, pins, 0, &states, &out));
+        try std.testing.expectEqual(@as(usize, 0), fake.send_calls);
+    }
+    try testLogicVector(fake.transport(), 3, true, 40, 0, &states, &out);
+    try std.testing.expectEqual(@as(u8, 40), fake.sent.items[2]);
 }
