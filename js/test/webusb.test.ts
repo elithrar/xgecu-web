@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { WebUSBTransferError, XgecuWebUSBError } from "../src/errors";
-import { BrowserXgecuWebUSB, createProgrammer, performWebUSBTransfer } from "../src/webusb";
+import { BrowserXgecuWebUSB, WebUSBProgrammerConnection, createProgrammer, performWebUSBTransfer } from "../src/webusb";
 import type { USBConfigurationLike, USBDeviceLike, USBNavigatorLike } from "../src/types";
 import type { UsbTransferHandler, WasmBridge } from "../src/wasm";
 
@@ -748,6 +748,30 @@ describe("BrowserXgecuWebUSB", () => {
     await expect(api.readROM({ programmer, device: "AT28C64B" })).rejects.toMatchObject({ code: "WebUSBLifecycleFailed" });
 
     expect(device.claimInterface).toHaveBeenCalledOnce();
+  });
+
+  it("requires an explicit reconnect even after repeated operations on a lost session", async () => {
+    const device = new FakeDevice();
+    const api = new BrowserXgecuWebUSB(fakeWasm(), fakeUsb(device));
+    const stale = await api.connectProgrammer(device);
+    await device.close();
+    const read = (programmer: typeof stale) => api.readROM({ programmer, device: "AT28C64B" });
+    await expect(read(stale)).rejects.toMatchObject({ code: "WebUSBLifecycleFailed" });
+    await expect(read(stale)).rejects.toMatchObject({ code: "WebUSBLifecycleFailed" });
+    const raw = new WebUSBProgrammerConnection(device);
+    await expect(read(raw)).rejects.toMatchObject({ code: "WebUSBLifecycleFailed" });
+    expect(device.opened).toBe(false);
+    expect(device.out).toHaveLength(0);
+    // An external owner reopening the raw device cannot restore the old wrappers.
+    await device.open();
+    await expect(read(stale)).rejects.toMatchObject({ code: "WebUSBLifecycleFailed" });
+    await raw.close();
+    await stale.close();
+    const fresh = await api.connectProgrammer(device);
+    await expect(read(fresh)).resolves.toEqual(fakeReadResult());
+    await fresh.close();
+    expect(device.opened).toBe(true);
+    await device.close();
   });
 
   it("keeps stale wrappers out of a reconnected USB session", async () => {

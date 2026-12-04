@@ -36,7 +36,7 @@ interface DeviceState {
   operations: number;
   poisoned: boolean;
   references: number;
-  sessionEstablished: boolean;
+  session: "new" | "established" | "lost";
 }
 
 export class WebUSBProgrammerConnection implements ProgrammerConnection {
@@ -73,7 +73,7 @@ export class WebUSBProgrammerConnection implements ProgrammerConnection {
   }
 
   get isClosed(): boolean {
-    return this.closed || this.state !== deviceStates.get(this.device);
+    return this.closed || this.state !== deviceStates.get(this.device) || sessionLost(this.device, this.state);
   }
 
   async close(): Promise<void> {
@@ -109,7 +109,7 @@ export class WebUSBProgrammerConnection implements ProgrammerConnection {
       this.state.references = 0;
       // USB close only releases the host session; it cannot establish that the
       // chip was powered down. Preserve quarantine for this device in this page.
-      this.state.sessionEstablished = false;
+      this.state.session = "new";
       this.state.detectedProgrammer = undefined;
       this.closed = true;
     } finally {
@@ -397,18 +397,18 @@ async function openAndClaim(device: USBDeviceLike, forOperation = false): Promis
   if (state.poisoned) {
     throw new XgecuWebUSBError("Hardware cleanup failed. Disconnect USB power, then reload this page before reconnecting.", "WebUSBLifecycleFailed");
   }
-  if (!device.opened && state.sessionEstablished) {
+  if (sessionLost(device, state)) {
     // All wrappers and their reference counts belong to the lost USB session.
-    deviceStates.delete(device);
     if (forOperation) {
       throw new XgecuWebUSBError("The programmer connection was lost. Reconnect before starting another operation.", "WebUSBLifecycleFailed");
     }
+    deviceStates.delete(device);
     state = stateFor(device);
   }
   state.lifecycleActive = true;
   let openedHere = false;
   try {
-    if (state.references === 0 && state.openedByLibrary && !state.sessionEstablished) {
+    if (state.references === 0 && state.openedByLibrary && state.session === "new") {
       // Setup returned no wrapper, but a failed rollback may still own USB.
       // Finish that close before allowing a new connection to acquire it.
       if (device.opened) await lifecycle("close USB device after failed connection", () => device.close());
@@ -432,7 +432,7 @@ async function openAndClaim(device: USBDeviceLike, forOperation = false): Promis
       state.claimed = true;
     }
     await ensureEndpointAlternate(device);
-    state.sessionEstablished = true;
+    state.session = "established";
   } catch (error) {
     if (state.claimed) await device.releaseInterface?.(INTERFACE_NUMBER).catch(() => undefined);
     state.claimed = false;
@@ -440,7 +440,7 @@ async function openAndClaim(device: USBDeviceLike, forOperation = false): Promis
     if (openedHere) {
       // A rejected close does not transfer ownership back to the caller.
       state.openedByLibrary = device.opened;
-      state.sessionEstablished = false;
+      state.session = "new";
     }
     throw error;
   } finally {
@@ -529,10 +529,18 @@ function connectionFor(device: USBDeviceLike): ProgrammerConnection {
   return new WebUSBProgrammerConnection(device);
 }
 
+function sessionLost(device: USBDeviceLike, state: DeviceState): boolean {
+  // Record a loss even if an external owner opens this USBDevice again later.
+  if (state.session === "established" && !device.opened && !state.lifecycleActive && !state.poisoned) {
+    state.session = "lost";
+  }
+  return state.session === "lost";
+}
+
 function stateFor(device: USBDeviceLike): DeviceState {
   let state = deviceStates.get(device);
   if (!state) {
-    state = { claimed: false, lifecycleActive: false, openedByLibrary: false, operations: 0, poisoned: false, references: 0, sessionEstablished: false };
+    state = { claimed: false, lifecycleActive: false, openedByLibrary: false, operations: 0, poisoned: false, references: 0, session: "new" };
     deviceStates.set(device, state);
   }
   return state;
@@ -671,7 +679,7 @@ async function quarantineProgrammer(device: USBDeviceLike, state: DeviceState): 
   if (device.opened) await device.close().catch(() => undefined);
   state.claimed = false;
   if (!device.opened) state.openedByLibrary = false;
-  state.sessionEstablished = false;
+  state.session = "new";
   state.detectedProgrammer = undefined;
 }
 
