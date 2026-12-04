@@ -164,6 +164,9 @@ function validateDevice(device, index) {
     throw new Error(`${label}.writeBufferSize exceeds the T56 padded payload limit`);
   }
   const flags = parseNumber(device.flagsRaw, `${label}.flagsRaw`);
+  if ((chipId !== 0) !== ((flags & 0x20) !== 0)) {
+    throw new Error(`${label}.chipId must match flagsRaw chip-ID support`);
+  }
   if (device.canErase !== ((flags & 0x10) !== 0)) {
     throw new Error(`${label}.canErase must match flagsRaw erase support`);
   }
