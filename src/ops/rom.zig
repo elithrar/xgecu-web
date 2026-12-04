@@ -304,7 +304,7 @@ const ChipIdPolicy = struct {
 fn checkChipId(programmer: model.Programmer, trans: transport_mod.Transport, device: catalog.DeviceRecord, policy: ChipIdPolicy) Error!void {
     if (!shouldCheckChipId(device, policy)) return;
     const actual = try protocol.getChipId(programmer, trans, device.chip_id_bytes_count);
-    if (actual.value != device.chip_id and !policy.continue_on_mismatch) return Error.ChipIdMismatch;
+    if (!actual.matches(device.chip_id) and !policy.continue_on_mismatch) return Error.ChipIdMismatch;
 }
 
 fn shouldCheckChipId(device: catalog.DeviceRecord, policy: ChipIdPolicy) bool {
@@ -530,6 +530,16 @@ test "readROM reports chip ID mismatch before reading payload" {
 
     try std.testing.expectError(Error.ChipIdMismatch, readROM(std.testing.allocator, fake.transport(), "M27C64A@DIP28", .{ .programmer = .t48 }));
     try std.testing.expectEqual(@as(usize, 0), fake.payload_sent.items.len);
+}
+
+test "unknown chip ID formats cannot satisfy the ROM ID check" {
+    const response = [_]u8{ 0xff, 0, 0x9b, 0x08 };
+    for ([_]model.Programmer{ .t48, .t56 }) |programmer| {
+        const device = try catalog.find("M27C64A", programmer);
+        var fake = transport_mod.FakeTransport.init(std.testing.allocator, &response);
+        defer fake.deinit();
+        try std.testing.expectError(Error.ChipIdMismatch, checkChipId(programmer, fake.transport(), device, .{ .skip = false, .continue_on_mismatch = false }));
+    }
 }
 
 test "writeROM uses T48 write status and verify sequence" {
