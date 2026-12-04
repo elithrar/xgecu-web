@@ -113,7 +113,7 @@ for (const [fault,code] of [['blank-overcurrent','Overcurrent'],['unknown-id','C
   if(selectFault && selectFault!==fault) continue;
   const f = fake(uv,0);
   f.setFault(fault);
-  f.rom[0]=0;
+  if(fault==='blank-overcurrent')f.rom[0]=0;
   const programmer = await api.connectProgrammer(f.device);
   await assert.rejects(api.writeROM({programmer,device:uv.name,data:new Uint8Array(uv.codeMemorySize),erase:false}),{code});
   assert.equal(f.stats.writes,0);
