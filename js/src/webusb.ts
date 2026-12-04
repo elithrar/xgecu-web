@@ -204,12 +204,14 @@ export class BrowserXgecuWebUSB implements XgecuWebUSB {
       const size = memorySize(device, operation.memory);
       if (size === 0) throw new XgecuWebUSBError("Selected memory region is empty.", "EmptyMemoryRegion");
       await ensureReady(usbDevice);
+      throwIfAborted(operation.signal);
       const algorithmProgrammer = await programmerForAlgorithms(
         this.wasm,
         usbDevice,
         operation.programmerKind,
         this.algorithmProvider
       );
+      throwIfAborted(operation.signal);
       const algorithms = await loadAlgorithms(this.algorithmProvider, device, algorithmProgrammer);
       const handle = this.wasm.startReadROM({
         programmer: programmerForEndpoints(usbDevice, operation.programmerKind, "read"),
@@ -307,12 +309,14 @@ export class BrowserXgecuWebUSB implements XgecuWebUSB {
         throw new XgecuWebUSBError("The selected device does not support enabling protection after programming.", "ProtectionUnsupported");
       }
       await ensureReady(usbDevice);
+      throwIfAborted(operation.signal);
       const algorithmProgrammer = await programmerForAlgorithms(
         this.wasm,
         usbDevice,
         operation.programmerKind,
         this.algorithmProvider
       );
+      throwIfAborted(operation.signal);
       const algorithms = await loadAlgorithms(this.algorithmProvider, device, algorithmProgrammer);
       const handle = this.wasm.startWriteROM({
         programmer: programmerForEndpoints(usbDevice, operation.programmerKind, "write"),
