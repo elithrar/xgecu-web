@@ -313,7 +313,11 @@ pub fn getChipId(trans: transport.Transport, chip_id_bytes_count: u8) Error!Chip
 pub fn spiAutodetect(trans: transport.Transport, package_pins: u8) Error!u32 {
     var msg = [_]u8{0} ** packet.begin_len;
     msg[0] = command.autodetect;
-    msg[8] = if (package_pins == 16) 1 else 0;
+    msg[8] = switch (package_pins) {
+        8 => 0,
+        16 => 1,
+        else => return transport.Error.Io,
+    };
     try trans.send(msg[0..10]);
     const received = try trans.recv(msg[0..packet.chip_id_len]);
     if (received < 5) return transport.Error.Io;
@@ -612,6 +616,20 @@ test "get chip ID decodes big and little endian ID formats" {
     const little = try getChipId(fake.transport(), 2);
     try std.testing.expectEqual(@as(u8, 3), little.id_type);
     try std.testing.expectEqual(@as(u32, 0x1234), little.value);
+}
+
+test "SPI autodetect rejects unsupported package sizes before probing" {
+    var response = [_]u8{0} ** packet.chip_id_len;
+    response[2..5].* = .{ 0xef, 0x40, 0x17 };
+    var fake = transport.FakeTransport.init(std.testing.allocator, &response);
+    defer fake.deinit();
+
+    for ([_]u8{ 0, 1, 14, 24, 255 }) |pins| {
+        try std.testing.expectError(transport.Error.Io, spiAutodetect(fake.transport(), pins));
+    }
+    try std.testing.expectEqual(@as(usize, 0), fake.send_calls);
+    try std.testing.expectEqual(@as(u32, 0xef4017), try spiAutodetect(fake.transport(), 8));
+    try std.testing.expectEqual(@as(u8, 0), fake.sent.items[8]);
 }
 
 test "SPI autodetect sends package type and decodes 24-bit ID" {
