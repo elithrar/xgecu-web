@@ -11,13 +11,14 @@ assert(["base", "fixed"].includes(revision));
 const { BrowserXgecuWebUSB, WasmBridge } = await import(pathToFileURL(resolve(entry)).href);
 const wasm = readFileSync(join(dirname(entry), "xgecu_web.wasm"));
 
-async function scenario(fault) {
+async function scenario(fault, profile) {
   const { instance } = await WebAssembly.instantiate(wasm);
-  const checksId = ["unknown-id", "blank-overcurrent", "eprom-control"].includes(fault);
-  const algorithmName = checksId ? "ROM28P33" : "ROM28P41";
+  const checksId = profile ? Boolean(profile.chipId) : ["unknown-id", "blank-overcurrent", "eprom-control"].includes(fault);
+  const chipId = Number(profile?.chipId ?? 0x9b08);
+  const algorithmName = profile?.t56Algorithm.name ?? (checksId ? "ROM28P33" : "ROM28P41");
   const algorithm = readFileSync(join(algorithmDirectory, algorithmName + ".bin"));
   const controller = new AbortController();
-  const image = Uint8Array.from({ length: 8192 }, (_, i) => (i * 73 + 11) % 256);
+  const image = Uint8Array.from({ length: profile?.codeMemorySize ?? 8192 }, (_, i) => (i * 73 + 11) % 256);
   const memory = new Uint8Array(image.length).fill(0xff);
   const commands = [];
   const misframed = [];
@@ -67,7 +68,7 @@ async function scenario(fault) {
             count = view.getUint16(2, true);
             address = view.getUint32(4, true);
             if (command === 0x0c) {
-              pending = 128;
+              pending = profile?.writeBufferSize ?? 128;
               if (fault === "abort-write") controller.abort();
             }
             break;
@@ -81,7 +82,7 @@ async function scenario(fault) {
       const out = new Uint8Array(length);
       switch (command) {
         case 0x00: out[4] = 1; out[6] = 6; break;
-        case 0x05: out.set([fault === "unknown-id" ? 0xff : 1, 0, 0x9b, 8]); break;
+        case 0x05: out.set([fault === "unknown-id" ? 0xff : 1, 0, chipId >>> 8, chipId & 0xff]); break;
         case 0x0d:
           assert.equal(length, count + 16);
           out.set(memory.subarray(address, address + count));
@@ -105,8 +106,8 @@ async function scenario(fault) {
   let code;
   try {
     await api.writeROM({
-      programmer, programmerKind: "t56", device: checksId ? "M27C64A" : "AT28C64B",
-      data: image, erase: !checksId, verify: true, signal: controller.signal,
+      programmer, programmerKind: "t56", device: profile?.canonicalName ?? (checksId ? "M27C64A" : "AT28C64B"),
+      data: image, erase: profile?.canErase ?? !checksId, verify: true, signal: controller.signal,
     });
   } catch (error) {
     code = error.code;
@@ -132,12 +133,20 @@ async function scenario(fault) {
     assert.equal(commands.at(-1), 0x04);
   } else {
     assert.equal(code, undefined);
-    assert.equal(dataReads, 256);
-    assert.equal(commands.filter(x => x === 0x39).length, 324);
+    assert.equal(dataReads, 2 * Math.ceil(image.length / 64));
+    assert.equal(commands.filter(x => x === 0x39).length, dataReads + Math.ceil(image.length / (profile?.writeBufferSize ?? 128)) + 4);
     assert.deepEqual(memory, image);
   }
-  console.log(revision, fault, code ?? "verified", "reads", dataReads, "misframed", JSON.stringify(misframed));
+  console.log(revision, profile?.canonicalName ?? fault, code ?? "verified", "reads", dataReads, "misframed", JSON.stringify(misframed));
 }
 for (const mode of ["abort-upload", "abort-write", "unknown-id", "blank-overcurrent", "eprom-control", "eeprom-control"]) {
   await scenario(mode);
+}
+
+// Optional fourth argument: path to the source data/catalog.json served by this build.
+if (process.argv[5]) {
+  const catalog = JSON.parse(readFileSync(process.argv[5], "utf8"));
+  for (const profile of catalog.devices.filter(device => device.programmers.includes("t56"))) {
+    await scenario("control", profile);
+  }
 }
