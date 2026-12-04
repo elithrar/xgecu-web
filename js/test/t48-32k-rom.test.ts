@@ -122,6 +122,44 @@ describe("W27C257 shipped T48 profile", () => {
     expect(fake.commands.at(-1)).toBe(0x04);
   });
 
+  it("ends an active transaction when cancellation interrupts an asynchronous progress handler", async () => {
+    const api = await bridge();
+    const fake = t48();
+    const controller = new AbortController();
+    const handle = api.startReadROM({ ...writeOptions, device });
+    const operation = api.runOperation(handle, fake.transfer, {
+      signal: controller.signal,
+      onProgress({ phase }) {
+        if (phase === "identifying") {
+          queueMicrotask(() => controller.abort());
+          return new Promise<void>(() => {});
+        }
+      },
+    });
+
+    await expect(operation).rejects.toMatchObject({ code: "OperationAborted" });
+    expect(fake.commands.at(-1)).toBe(0x04);
+    expect(fake.commands).not.toContain(0x05);
+  }, 1000);
+
+  it("preserves a verified write when its done notification races with cancellation", async () => {
+    const api = await bridge();
+    const fake = t48();
+    const controller = new AbortController();
+    const image = new Uint8Array(32768).fill(0x5a);
+    const handle = api.startWriteROM({ ...writeOptions, device, data: image });
+    await api.runOperation(handle, fake.transfer, {
+      signal: controller.signal,
+      onProgress({ phase }) {
+        if (phase === "done") controller.abort();
+      },
+    });
+
+    expect(controller.signal.aborted).toBe(true);
+    expect(fake.memory).toEqual(image);
+    expect(fake.commands.at(-1)).toBe(0x04);
+  });
+
   it.each([32767, 32769, 65536])("rejects %i-byte erase/write before powering the chip", async (length) => {
     const api = await bridge();
     expect(() => api.startWriteROM({ ...writeOptions, device, data: new Uint8Array(length) }))
