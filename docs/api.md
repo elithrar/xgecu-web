@@ -338,3 +338,12 @@ Most applications should use `createProgrammer()`. The package also exports:
 
 Wasm operation handles are opaque, single-use tokens owned by the creating bridge, not raw Wasm pointers. A consumed or disposed token cannot run or dispose a later operation even when the Wasm allocator reuses its address. `WasmBridge.runOperation()` rejects duplicate runners and always destroys its handle in a `finally` block. Call `disposeOperation()` for an operation that was started but will not be run. If transaction cleanup fails after an operation error, the high-level API attempts to close the USB session and quarantines that device for the page lifetime. A software reconnect cannot clear this state. Disconnect USB power, then reload the page before reconnecting; the browser cannot verify that physical power was removed.
 The native Zig `Transport` vtable reports the number of bytes transferred for command and payload I/O. Its public wrappers reject short sends, writes, and reads as `transport.Error.Io`, so adapters must not report success for a partial transfer.
+
+### Native Zig SPI autodetection
+
+The low-level Zig T48 probe accepts 8- and 16-pin SPI packages. For T56, call
+`t56.spiAutodetectWithAlgorithm(transport, package_pins, bitstream)` with the
+decoded, padded Xgpro V12.90 SPI25F11 (8 pins) or SPI25F21 (16 pins) algorithm.
+The T56 probe checks its size and SHA-256, uploads it, then requests the ID.
+The older two-argument T56 entry point returns `AlgorithmUnavailable` for a
+supported package because it has no algorithm input.

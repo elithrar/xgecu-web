@@ -311,13 +311,8 @@ pub fn getChipId(trans: transport.Transport, chip_id_bytes_count: u8) Error!Chip
 }
 
 pub fn spiAutodetect(trans: transport.Transport, package_pins: u8) Error!u32 {
-    var msg = [_]u8{0} ** packet.begin_len;
-    msg[0] = command.autodetect;
-    msg[8] = if (package_pins == 16) 1 else 0;
-    try trans.send(msg[0..10]);
-    const received = try trans.recv(msg[0..packet.chip_id_len]);
-    if (received < 5) return transport.Error.Io;
-    return @intCast(endian.loadInt(msg[2..5], .big));
+    const spi = @import("spi_autodetect.zig");
+    return spi.probe(trans, try spi.packageType(package_pins), packet.chip_id_len);
 }
 
 pub fn erase(trans: transport.Transport, num_fuses: u8, pld: u8) Error!void {
@@ -868,4 +863,14 @@ fn testDevice() Device {
         .write_buffer_size = 0,
         .flags_raw = 0,
     };
+}
+
+test "SPI autodetect rejects unsupported packages before USB" {
+    var fake = transport.FakeTransport.init(std.testing.allocator, &.{ 0, 0, 0xef, 0x40, 0x17 });
+    defer fake.deinit();
+
+    for ([_]u8{ 0, 14, 28 }) |pins| {
+        try std.testing.expectError(transport.Error.Io, spiAutodetect(fake.transport(), pins));
+    }
+    try std.testing.expectEqual(@as(usize, 0), fake.send_calls);
 }
