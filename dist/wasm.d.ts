@@ -7,6 +7,7 @@ export interface WasmExports {
     mp_result_len(): number;
     mp_last_error_ptr(): number;
     mp_last_error_len(): number;
+    mp_last_error_code?(): number;
     mp_device_list(queryPtr: number, queryLen: number, programmer: number, limit: number): number;
     mp_device_detail(devicePtr: number, deviceLen: number, programmer: number): number;
     mp_programmer_from_system_info(dataPtr: number, dataLen: number): number;
@@ -93,6 +94,7 @@ export declare class WasmBridge {
     private withBytes;
     private resultBytes;
     private operationResultBytes;
+    private startError;
     private lastError;
     private throwIfError;
     private operationError;

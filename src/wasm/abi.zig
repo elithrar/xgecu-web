@@ -165,6 +165,7 @@ const Operation = struct {
 };
 
 var last_result: []u8 = &.{};
+var last_error_code: u32 = 0;
 var last_error: []u8 = &.{};
 
 fn allocator() std.mem.Allocator {
@@ -195,6 +196,10 @@ export fn mp_result_len() u32 {
 
 export fn mp_last_error_ptr() u32 {
     return if (last_error.len == 0) 0 else @intCast(@intFromPtr(last_error.ptr));
+}
+
+export fn mp_last_error_code() u32 {
+    return last_error_code;
 }
 
 export fn mp_last_error_len() u32 {
@@ -275,20 +280,20 @@ export fn mp_programmer_from_system_info(data_ptr: u32, data_len: u32) u32 {
 }
 
 export fn mp_start_read_rom(programmer_value: u32, device_ptr: u32, device_len: u32, memory_value: u32, skip_id_check: u32, continue_on_id_mismatch: u32, t56_algorithm_ptr: u32, t56_algorithm_len: u32, t76_algorithm_ptr: u32, t76_algorithm_len: u32) u32 {
-    if (skip_id_check > 1 or continue_on_id_mismatch > 1) return failStart("invalid boolean option");
-    const programmer = programmerFromAbi(programmer_value) catch return failStart("invalid programmer");
-    const memory = memoryFromAbi(memory_value) catch return failStart("invalid memory kind");
+    if (skip_id_check > 1 or continue_on_id_mismatch > 1) return failStart(error.InvalidInput, "invalid boolean option");
+    const programmer = programmerFromAbi(programmer_value) catch return failStart(error.InvalidInput, "invalid programmer");
+    const memory = memoryFromAbi(memory_value) catch return failStart(error.InvalidInput, "invalid memory kind");
     const device_name = sliceConst(device_ptr, device_len);
-    const device = catalog.find(device_name, programmer) catch return failStart("device not found or unsupported by requested programmer");
-    const t56_algorithm = copyOptionalBytes(t56_algorithm_ptr, t56_algorithm_len) catch return failStart("invalid T56 algorithm");
-    const t76_algorithm = copyOptionalBytes(t76_algorithm_ptr, t76_algorithm_len) catch {
+    const device = catalog.find(device_name, programmer) catch return failStart(error.DeviceNotFound, "device not found or unsupported by requested programmer");
+    const t56_algorithm = copyOptionalBytes(t56_algorithm_ptr, t56_algorithm_len) catch |err| return failStart(err, "invalid T56 algorithm");
+    const t76_algorithm = copyOptionalBytes(t76_algorithm_ptr, t76_algorithm_len) catch |err| {
         if (t56_algorithm.len != 0) allocator().free(t56_algorithm);
-        return failStart("invalid T76 algorithm");
+        return failStart(err, "invalid T76 algorithm");
     };
     const op = allocator().create(Operation) catch {
         if (t56_algorithm.len != 0) allocator().free(t56_algorithm);
         if (t76_algorithm.len != 0) allocator().free(t76_algorithm);
-        return failStart("out of memory");
+        return failStart(error.OutOfMemory, "out of memory");
     };
     op.* = .{
         .kind = .read,
@@ -305,14 +310,14 @@ export fn mp_start_read_rom(programmer_value: u32, device_ptr: u32, device_len: 
 }
 
 export fn mp_start_pin_check(programmer_value: u32, device_ptr: u32, device_len: u32) u32 {
-    const programmer = programmerFromAbi(programmer_value) catch return failStart("invalid programmer");
+    const programmer = programmerFromAbi(programmer_value) catch return failStart(error.InvalidInput, "invalid programmer");
     if (capabilities.forProgrammer(programmer)) |value| {
-        if (!value.supports_pin_check) return failStart("PinCheckUnavailable");
+        if (!value.supports_pin_check) return failStart(error.PinCheckUnavailable, "PinCheckUnavailable");
     }
     const device_name = sliceConst(device_ptr, device_len);
-    const device = catalog.find(device_name, programmer) catch return failStart("device not found or unsupported by requested programmer");
-    if (!validPinCheck(device)) return failStart("PinCheckUnavailable");
-    const op = allocator().create(Operation) catch return failStart("out of memory");
+    const device = catalog.find(device_name, programmer) catch return failStart(error.DeviceNotFound, "device not found or unsupported by requested programmer");
+    if (!validPinCheck(device)) return failStart(error.PinCheckUnavailable, "PinCheckUnavailable");
+    const op = allocator().create(Operation) catch return failStart(error.OutOfMemory, "out of memory");
     op.* = .{
         .kind = .pin_check,
         .requested_programmer = programmer,
@@ -324,38 +329,38 @@ export fn mp_start_pin_check(programmer_value: u32, device_ptr: u32, device_len:
 }
 
 export fn mp_start_write_rom(programmer_value: u32, device_ptr: u32, device_len: u32, memory_value: u32, data_ptr: u32, data_len: u32, erase: u32, erase_num_fuses: u32, erase_pld: u32, verify: u32, skip_id_check: u32, continue_on_id_mismatch: u32, unprotect_before: u32, protect_after: u32, t56_algorithm_ptr: u32, t56_algorithm_len: u32, t76_algorithm_ptr: u32, t76_algorithm_len: u32) u32 {
-    if (data_len == 0) return failStart("input data is empty");
-    if (data_ptr == 0) return failStart("invalid data pointer");
-    if (erase > 1 or verify > 1 or skip_id_check > 1 or continue_on_id_mismatch > 1 or unprotect_before > 1 or protect_after > 1) return failStart("invalid boolean option");
-    if (erase_num_fuses > std.math.maxInt(u8) or erase_pld > std.math.maxInt(u8)) return failStart("invalid erase option");
-    const programmer = programmerFromAbi(programmer_value) catch return failStart("invalid programmer");
-    const memory = memoryFromAbi(memory_value) catch return failStart("invalid memory kind");
+    if (data_len == 0) return failStart(error.InputTooLarge, "input data is empty");
+    if (data_ptr == 0) return failStart(error.InvalidInput, "invalid data pointer");
+    if (erase > 1 or verify > 1 or skip_id_check > 1 or continue_on_id_mismatch > 1 or unprotect_before > 1 or protect_after > 1) return failStart(error.InvalidInput, "invalid boolean option");
+    if (erase_num_fuses > std.math.maxInt(u8) or erase_pld > std.math.maxInt(u8)) return failStart(error.InvalidInput, "invalid erase option");
+    const programmer = programmerFromAbi(programmer_value) catch return failStart(error.InvalidInput, "invalid programmer");
+    const memory = memoryFromAbi(memory_value) catch return failStart(error.InvalidInput, "invalid memory kind");
     const device_name = sliceConst(device_ptr, device_len);
-    const device = catalog.find(device_name, programmer) catch return failStart("device not found or unsupported by requested programmer");
+    const device = catalog.find(device_name, programmer) catch return failStart(error.DeviceNotFound, "device not found or unsupported by requested programmer");
     const size = memorySize(device, memory);
-    if (size == 0) return failStart("EmptyMemoryRegion");
-    if (data_len > size) return failStart("InputTooLarge");
-    if (erase != 0 and memory != .code) return failStart("InputTooLarge");
-    if (erase != 0 and data_len != size) return failStart("InputTooLarge");
-    if (erase != 0 and !device.can_erase) return failStart("EraseUnsupported");
+    if (size == 0) return failStart(error.EmptyMemoryRegion, "EmptyMemoryRegion");
+    if (data_len > size) return failStart(error.InputTooLarge, "InputTooLarge");
+    if (erase != 0 and memory != .code) return failStart(error.InvalidInput, "erase requires code memory");
+    if (erase != 0 and data_len != size) return failStart(error.InputTooLarge, "InputTooLarge");
+    if (erase != 0 and !device.can_erase) return failStart(error.InvalidInput, "EraseUnsupported");
     const flags = model.decodeFlags(device.flags_raw, device.voltages_raw, device.chip_info, device.protocol_id);
-    if (unprotect_before != 0 and !flags.off_protect_before) return failStart("ProtectionUnsupported");
-    if (protect_after != 0 and !flags.protect_after) return failStart("ProtectionUnsupported");
-    const data = allocator().dupe(u8, sliceConst(data_ptr, data_len)) catch return failStart("out of memory");
-    const t56_algorithm = copyOptionalBytes(t56_algorithm_ptr, t56_algorithm_len) catch {
+    if (unprotect_before != 0 and !flags.off_protect_before) return failStart(error.ProtectionUnsupported, "ProtectionUnsupported");
+    if (protect_after != 0 and !flags.protect_after) return failStart(error.ProtectionUnsupported, "ProtectionUnsupported");
+    const data = allocator().dupe(u8, sliceConst(data_ptr, data_len)) catch return failStart(error.OutOfMemory, "out of memory");
+    const t56_algorithm = copyOptionalBytes(t56_algorithm_ptr, t56_algorithm_len) catch |err| {
         allocator().free(data);
-        return failStart("invalid T56 algorithm");
+        return failStart(err, "invalid T56 algorithm");
     };
-    const t76_algorithm = copyOptionalBytes(t76_algorithm_ptr, t76_algorithm_len) catch {
+    const t76_algorithm = copyOptionalBytes(t76_algorithm_ptr, t76_algorithm_len) catch |err| {
         allocator().free(data);
         if (t56_algorithm.len != 0) allocator().free(t56_algorithm);
-        return failStart("invalid T76 algorithm");
+        return failStart(err, "invalid T76 algorithm");
     };
     const op = allocator().create(Operation) catch {
         allocator().free(data);
         if (t56_algorithm.len != 0) allocator().free(t56_algorithm);
         if (t76_algorithm.len != 0) allocator().free(t76_algorithm);
-        return failStart("out of memory");
+        return failStart(error.OutOfMemory, "out of memory");
     };
     op.* = .{
         .kind = .write,
@@ -1380,6 +1385,7 @@ fn clearLastResult() void {
 }
 
 fn clearLastError() void {
+    last_error_code = 0;
     if (last_error.len == 0) return;
     allocator().free(last_error);
     last_error = &.{};
@@ -1446,6 +1452,7 @@ fn errorCode(err: anyerror) u32 {
         error.ProtectionUnsupported => 27,
         error.InvalidAlgorithm => 28,
         error.VerifyRequired => 29,
+        error.InvalidInput => 30,
         else => 1,
     };
 }
@@ -1465,8 +1472,9 @@ fn phaseCode(state: State) u32 {
     };
 }
 
-fn failStart(message: []const u8) u32 {
+fn failStart(err: anyerror, message: []const u8) u32 {
     _ = setError(message);
+    last_error_code = errorCode(err);
     return 0;
 }
 
@@ -1495,6 +1503,7 @@ test "Wasm start write rejects empty input before operation allocation" {
     const rc = mp_start_write_rom(1, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0);
     try std.testing.expectEqual(@as(u32, 0), rc);
     try std.testing.expectEqualStrings("input data is empty", last_error);
+    try std.testing.expectEqual(errorCode(error.InputTooLarge), mp_last_error_code());
 }
 
 test "Wasm start write rejects a null pointer with non-empty input" {
@@ -1503,6 +1512,7 @@ test "Wasm start write rejects a null pointer with non-empty input" {
     const rc = mp_start_write_rom(1, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0);
     try std.testing.expectEqual(@as(u32, 0), rc);
     try std.testing.expectEqualStrings("invalid data pointer", last_error);
+    try std.testing.expectEqual(errorCode(error.InvalidInput), mp_last_error_code());
 }
 
 test "ABI result and error buffers clear each other" {

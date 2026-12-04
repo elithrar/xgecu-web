@@ -39,6 +39,7 @@ function i(e) {
 		case 27: return "ProtectionUnsupported";
 		case 28: return "InvalidAlgorithm";
 		case 29: return "VerifyRequired";
+		case 30: return "InvalidInput";
 		default: return "Unknown";
 	}
 }
@@ -208,22 +209,22 @@ var f = new TextEncoder(), p = new TextDecoder(), m = 1, le = 5, ue = 80, de = 1
 		if (!(n instanceof Uint8Array)) throw new e("The programmer returned no system info.", "UnsupportedProgrammer");
 		return this.programmerFromSystemInfo(n);
 	}
-	startReadROM(t) {
-		let n = g(t.programmer), r = ge(t.memory);
-		h(t.skipIdCheck, "skipIdCheck"), h(t.continueOnIdMismatch, "continueOnIdMismatch");
-		let i = f.encode(t.device);
-		return this.withBytes(i, (a) => this.withBytes(t.t56Algorithm ?? /* @__PURE__ */ new Uint8Array(), (o) => this.withBytes(t.t76Algorithm ?? /* @__PURE__ */ new Uint8Array(), (s) => {
-			let c = this.exports.mp_start_read_rom(n, a, i.byteLength, r, +!!t.skipIdCheck, +!!t.continueOnIdMismatch, o, t.t56Algorithm?.byteLength ?? 0, s, t.t76Algorithm?.byteLength ?? 0);
-			if (c === 0) throw new e(this.lastError() || "Failed to start readROM operation.");
-			return this.registerOperation(c);
+	startReadROM(e) {
+		let t = g(e.programmer), n = ge(e.memory);
+		h(e.skipIdCheck, "skipIdCheck"), h(e.continueOnIdMismatch, "continueOnIdMismatch");
+		let r = f.encode(e.device);
+		return this.withBytes(r, (i) => this.withBytes(e.t56Algorithm ?? /* @__PURE__ */ new Uint8Array(), (a) => this.withBytes(e.t76Algorithm ?? /* @__PURE__ */ new Uint8Array(), (o) => {
+			let s = this.exports.mp_start_read_rom(t, i, r.byteLength, n, +!!e.skipIdCheck, +!!e.continueOnIdMismatch, a, e.t56Algorithm?.byteLength ?? 0, o, e.t76Algorithm?.byteLength ?? 0);
+			if (s === 0) throw this.startError("Failed to start readROM operation.");
+			return this.registerOperation(s);
 		})));
 	}
-	startPinCheck(t) {
-		let n = g(t.programmer), r = f.encode(t.device);
-		return this.withBytes(r, (t) => {
-			let i = this.exports.mp_start_pin_check(n, t, r.byteLength);
-			if (i === 0) throw new e(this.lastError() || "Failed to start pin-contact check.", "PinCheckUnavailable");
-			return this.registerOperation(i);
+	startPinCheck(e) {
+		let t = g(e.programmer), n = f.encode(e.device);
+		return this.withBytes(n, (e) => {
+			let r = this.exports.mp_start_pin_check(t, e, n.byteLength);
+			if (r === 0) throw this.startError("Failed to start pin-contact check.", "PinCheckUnavailable");
+			return this.registerOperation(r);
 		});
 	}
 	startWriteROM(t) {
@@ -239,10 +240,10 @@ var f = new TextEncoder(), p = new TextDecoder(), m = 1, le = 5, ue = 80, de = 1
 		]) h(n, e);
 		he(t.eraseNumFuses, "eraseNumFuses"), he(t.erasePld, "erasePld");
 		let i = f.encode(t.device);
-		return this.withBytes(i, (a) => this.withBytes(t.data, (o) => this.withBytes(t.t56Algorithm ?? /* @__PURE__ */ new Uint8Array(), (s) => this.withBytes(t.t76Algorithm ?? /* @__PURE__ */ new Uint8Array(), (c) => {
-			let l = this.exports.mp_start_write_rom(n, a, i.byteLength, r, o, t.data.byteLength, +!!t.erase, t.eraseNumFuses, t.erasePld, +!!t.verify, +!!t.skipIdCheck, +!!t.continueOnIdMismatch, +!!t.unprotectBefore, +!!t.protectAfter, s, t.t56Algorithm?.byteLength ?? 0, c, t.t76Algorithm?.byteLength ?? 0);
-			if (l === 0) throw new e(this.lastError() || "Failed to start writeROM operation.");
-			return this.registerOperation(l);
+		return this.withBytes(i, (e) => this.withBytes(t.data, (a) => this.withBytes(t.t56Algorithm ?? /* @__PURE__ */ new Uint8Array(), (o) => this.withBytes(t.t76Algorithm ?? /* @__PURE__ */ new Uint8Array(), (s) => {
+			let c = this.exports.mp_start_write_rom(n, e, i.byteLength, r, a, t.data.byteLength, +!!t.erase, t.eraseNumFuses, t.erasePld, +!!t.verify, +!!t.skipIdCheck, +!!t.continueOnIdMismatch, +!!t.unprotectBefore, +!!t.protectAfter, o, t.t56Algorithm?.byteLength ?? 0, s, t.t76Algorithm?.byteLength ?? 0);
+			if (c === 0) throw this.startError("Failed to start writeROM operation.");
+			return this.registerOperation(c);
 		}))));
 	}
 	disposeOperation(t) {
@@ -333,6 +334,10 @@ var f = new TextEncoder(), p = new TextDecoder(), m = 1, le = 5, ue = 80, de = 1
 	}
 	operationResultBytes(e) {
 		return this.memoryBytes(this.exports.mp_operation_result_ptr(e), this.exports.mp_operation_result_len(e));
+	}
+	startError(t, n = "Unknown") {
+		let r = this.exports.mp_last_error_code?.();
+		return new e(this.lastError() || t, r === void 0 ? n : i(r));
 	}
 	lastError() {
 		let e = this.exports.mp_last_error_ptr(), t = this.exports.mp_last_error_len();

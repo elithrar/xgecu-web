@@ -178,7 +178,7 @@ describe("W27C257 shipped T48 profile", () => {
     expect(api.resolveDevice(device, "t76")).toBeNull();
     for (const protection of [{ unprotectBefore: true }, { protectAfter: true }]) {
       expect(() => api.startWriteROM({ ...writeOptions, ...protection, device, data: new Uint8Array(32768) }))
-        .toThrow("ProtectionUnsupported");
+        .toThrow(expect.objectContaining({ code: "ProtectionUnsupported" }));
     }
   });
 });
@@ -187,11 +187,19 @@ it.each(["W27E257", "W27E257@DIP28", "W27E257-10", "W27E257-12", "W27E257-15"])(
   "rejects withheld %s before creating an operation", async (device) => {
     const api = await bridge();
     expect(api.resolveDevice(device, "t48")).toBeNull();
-    expect(() => api.startReadROM({ ...writeOptions, device })).toThrow("device not found or unsupported");
+    expect(() => api.startReadROM({ ...writeOptions, device })).toThrow(expect.objectContaining({ code: "DeviceNotFound" }));
     expect(() => api.startWriteROM({ ...writeOptions, device, data: new Uint8Array(32768) }))
-      .toThrow("device not found or unsupported");
+      .toThrow(expect.objectContaining({ code: "DeviceNotFound" }));
   },
 );
+
+it.each(["t48", "t56"] as const)("preserves %s write preflight error codes", async (programmer) => {
+  const api = await bridge();
+  const options = { ...writeOptions, programmer, device: "AT28C64B", data: new Uint8Array(8193) };
+  expect(() => api.startWriteROM(options)).toThrow(expect.objectContaining({ code: "InputTooLarge" }));
+  expect(() => api.startWriteROM({ ...options, memory: "data" }))
+    .toThrow(expect.objectContaining({ code: "EmptyMemoryRegion" }));
+});
 
 const t48Targets = (await bridge()).deviceList({ programmer: "t48" });
 
