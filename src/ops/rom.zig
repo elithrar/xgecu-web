@@ -304,7 +304,7 @@ const ChipIdPolicy = struct {
 fn checkChipId(programmer: model.Programmer, trans: transport_mod.Transport, device: catalog.DeviceRecord, policy: ChipIdPolicy) Error!void {
     if (!shouldCheckChipId(device, policy)) return;
     const actual = try protocol.getChipId(programmer, trans, device.chip_id_bytes_count);
-    if (actual.value != device.chip_id and !policy.continue_on_mismatch) return Error.ChipIdMismatch;
+    if (!actual.matches(device.chip_id) and !policy.continue_on_mismatch) return Error.ChipIdMismatch;
 }
 
 fn shouldCheckChipId(device: catalog.DeviceRecord, policy: ChipIdPolicy) bool {
@@ -514,6 +514,20 @@ test "T56 native reads poll status and T76 verified writes are mandatory" {
     try validateWritePolicy(.t56, .{ .verify = false });
     try std.testing.expectError(Error.VerifyRequired, validateWritePolicy(.t76, .{ .verify = false }));
     try validateWritePolicy(.t76, .{ .verify = true });
+}
+
+test "unknown chip ID type cannot authenticate matching ID bytes" {
+    const device = try catalog.find("M27C64A", .t56);
+    var response = [_]u8{0} ** protocol_bytes.packet.chip_id_len;
+    response[2] = 0x9b;
+    response[3] = 0x08;
+    var fake = transport_mod.FakeTransport.init(std.testing.allocator, &response);
+    defer fake.deinit();
+
+    const policy = ChipIdPolicy{ .skip = false, .continue_on_mismatch = false };
+    try std.testing.expectError(Error.ChipIdMismatch, checkChipId(.t56, fake.transport(), device, policy));
+    response[0] = 1;
+    try checkChipId(.t56, fake.transport(), device, policy);
 }
 
 test "readROM reports chip ID mismatch before reading payload" {
