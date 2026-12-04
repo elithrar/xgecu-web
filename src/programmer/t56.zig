@@ -29,6 +29,9 @@ pub fn uploadBitstream(trans: transport.Transport, bitstream: []const u8) Error!
     var msg = [_]u8{0} ** packet.bitstream_header_len;
     msg[0] = command.write_bitstream;
     endian.storeInt(msg[4..8], bitstream.len, .little);
+    // Header and raw data share EP1. After an ambiguous send, another
+    // command could be interpreted as part of the FPGA payload.
+    errdefer trans.close();
     try trans.send(&msg);
     try trans.send(bitstream);
 }
@@ -257,6 +260,17 @@ test "T56 rejects an empty bitstream before sending the upload command" {
 
     try std.testing.expectError(transport.Error.Io, uploadBitstream(fake.transport(), &.{}));
     try std.testing.expectEqual(@as(usize, 0), fake.send_calls);
+}
+
+test "incomplete T56 bitstream transfer quarantines the transport" {
+    for ([_]usize{ 1, 2 }) |failed_send| {
+        var fake = transport.FakeTransport.init(std.testing.allocator, &.{});
+        defer fake.deinit();
+        fake.short_send_call = failed_send;
+        try std.testing.expectError(transport.Error.Io, uploadBitstream(fake.transport(), &.{ 1, 2, 3, 4 }));
+        try std.testing.expectEqual(@as(usize, 1), fake.close_count);
+        try std.testing.expectEqual(failed_send, fake.send_calls);
+    }
 }
 
 test "upload T56 bitstream packet" {
