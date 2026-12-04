@@ -750,6 +750,27 @@ describe("BrowserXgecuWebUSB", () => {
     expect(device.claimInterface).toHaveBeenCalledOnce();
   });
 
+  it("keeps stale wrappers out of a reconnected USB session", async () => {
+    const device = new FakeDevice();
+    const api = new BrowserXgecuWebUSB(fakeWasm(), fakeUsb(device));
+    const stale = await api.requestProgrammer();
+    const otherStale = await api.connectProgrammer(device);
+    await device.close();
+
+    const reconnected = await api.connectProgrammer(device);
+    await expect(api.writeROM({ programmer: stale, device: "AT28C64B", data: new Uint8Array(8192) }))
+      .rejects.toMatchObject({ code: "WebUSBLifecycleFailed" });
+    expect(device.out).toHaveLength(0);
+    expect(stale.opened).toBe(false);
+    await stale.close();
+    expect(reconnected.opened).toBe(true);
+    await api.readROM({ programmer: reconnected, device: "AT28C64B" });
+    await reconnected.close();
+    expect(device.opened).toBe(false);
+    await otherStale.close();
+    expect(device.releaseInterface).toHaveBeenCalledOnce();
+  });
+
   it("keeps a shared device open until all connection wrappers close", async () => {
     const device = new FakeDevice();
     const api = new BrowserXgecuWebUSB(fakeWasm(), fakeUsb(device));

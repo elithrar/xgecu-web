@@ -49,7 +49,7 @@ export class WebUSBProgrammerConnection implements ProgrammerConnection {
   }
 
   get opened(): boolean {
-    return this.device.opened;
+    return !this.isClosed && this.device.opened;
   }
 
   get vendorId(): number {
@@ -73,11 +73,11 @@ export class WebUSBProgrammerConnection implements ProgrammerConnection {
   }
 
   get isClosed(): boolean {
-    return this.closed;
+    return this.closed || this.state !== deviceStates.get(this.device);
   }
 
   async close(): Promise<void> {
-    if (this.closed) return;
+    if (this.isClosed) return;
     if (this.state.operations !== 0) {
       throw new XgecuWebUSBError("A programmer operation is still in progress for this programmer.", "OperationInProgress");
     }
@@ -390,15 +390,20 @@ async function ensureReady(device: USBDeviceLike): Promise<void> {
 }
 
 async function openAndClaim(device: USBDeviceLike, forOperation = false): Promise<void> {
-  const state = stateFor(device);
+  let state = stateFor(device);
   if (state.lifecycleActive || (!forOperation && state.operations !== 0)) {
     throw new XgecuWebUSBError("A USB lifecycle operation is already in progress for this programmer.", "OperationInProgress");
   }
-  if (forOperation && !device.opened && state.sessionEstablished) {
-    throw new XgecuWebUSBError("The programmer connection was lost. Reconnect before starting another operation.", "WebUSBLifecycleFailed");
-  }
   if (state.poisoned) {
     throw new XgecuWebUSBError("Hardware cleanup failed. Disconnect USB power, then reload this page before reconnecting.", "WebUSBLifecycleFailed");
+  }
+  if (!device.opened && state.sessionEstablished) {
+    // All wrappers and their reference counts belong to the lost USB session.
+    deviceStates.delete(device);
+    if (forOperation) {
+      throw new XgecuWebUSBError("The programmer connection was lost. Reconnect before starting another operation.", "WebUSBLifecycleFailed");
+    }
+    state = stateFor(device);
   }
   state.lifecycleActive = true;
   let openedHere = false;
