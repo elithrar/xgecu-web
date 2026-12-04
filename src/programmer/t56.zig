@@ -7,6 +7,7 @@ const model = @import("../core/model.zig");
 const capabilities = @import("capabilities.zig");
 const protocol_bytes = @import("protocol_bytes.zig");
 const transport = @import("transport.zig");
+const spi = @import("spi.zig");
 const t48 = @import("t48.zig");
 
 const command = protocol_bytes.command;
@@ -125,8 +126,20 @@ pub fn getChipId(trans: transport.Transport, chip_id_bytes_count: u8) Error!Chip
     return .{ .id_type = id_type, .value = value };
 }
 
-pub fn spiAutodetect(trans: transport.Transport, package_pins: u8) t48.Error!u32 {
-    return t48.spiAutodetect(trans, package_pins);
+/// Supply the decoded, padded XGPro SPI25F11 (8-pin) or SPI25F21 (16-pin) algorithm.
+pub fn spiAutodetect(trans: transport.Transport, package_pins: u8, bitstream: []const u8) (Error || error{InvalidAlgorithm})!u32 {
+    const package = try spi.Package.fromPins(package_pins);
+    const algorithm: struct { size: usize, sha256: []const u8 } = switch (package) {
+        .pins8 => .{ .size = 50176, .sha256 = "840e62f567775d87d4174bff548e79c4d2caaf0191aeecb0325aff22f0f967b4" },
+        .pins16 => .{ .size = 49152, .sha256 = "2b6c1c5c1d00b632b24a9b1a9f27270b466a0a8e3ce410cf09ee74169ca29069" },
+    };
+    if (bitstream.len != algorithm.size) return error.InvalidAlgorithm;
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(bitstream, &digest, .{});
+    if (!std.mem.eql(u8, &std.fmt.bytesToHex(digest, .lower), algorithm.sha256)) return error.InvalidAlgorithm;
+
+    try uploadBitstream(trans, bitstream);
+    return spi.detect(trans, package, 16);
 }
 
 pub fn erase(trans: transport.Transport, num_fuses: u8, pld: u8) Error!void {
@@ -546,4 +559,19 @@ test "read and write T56 JEDEC rows" {
     try std.testing.expectEqual(@as(u8, 8), fake.sent.items[12]);
     try std.testing.expectEqual(@as(u8, 4), fake.sent.items[13]);
     try std.testing.expectEqualSlices(u8, &.{ 0xab, 0xcd }, fake.sent.items[16..18]);
+}
+
+test "T56 SPI autodetect requires the package-specific algorithm before USB" {
+    var fake = transport.FakeTransport.init(std.testing.allocator, &.{ 0, 0, 0xef, 0x40, 0x17 });
+    defer fake.deinit();
+
+    for ([_]u8{ 8, 16 }) |pins| {
+        try std.testing.expectError(error.InvalidAlgorithm, spiAutodetect(fake.transport(), pins, &.{}));
+        const wrong_algorithm = [_]u8{0xaa} ** 50176;
+        const size: usize = if (pins == 8) 50176 else 49152;
+        try std.testing.expectError(error.InvalidAlgorithm, spiAutodetect(fake.transport(), pins, wrong_algorithm[0..size]));
+        try std.testing.expectEqual(@as(usize, 0), fake.send_calls);
+    }
+    try std.testing.expectError(transport.Error.Io, spiAutodetect(fake.transport(), 14, &.{}));
+    try std.testing.expectEqual(@as(usize, 0), fake.send_calls);
 }

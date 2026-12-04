@@ -192,3 +192,6 @@ and `M27C256B-12F1` speed grades. Both require external UV erase; see the
 ### Credits
 
 See [`attributions.md`](attributions.md) for credits, including the original `minipro` library and author.
+
+Native Zig callers using T56 SPI autodetection must supply the package-specific
+algorithm. See [native Zig SPI autodetection](docs/api.md#native-zig-spi-autodetection).
