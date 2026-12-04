@@ -345,6 +345,33 @@ describe("BrowserXgecuWebUSB", () => {
     expect(device.claimInterface).toHaveBeenCalledWith(0);
   });
 
+  it.each(["close", "setup failure"] as const)("preserves a caller's preclaimed interface on %s", async (outcome) => {
+    const device = new FakeDevice();
+    device.opened = true;
+    const alternate = {
+      alternateSetting: 0,
+      endpoints: outcome === "close" ? [
+        { endpointNumber: 1, direction: "in", type: "bulk" },
+        { endpointNumber: 1, direction: "out", type: "bulk" }
+      ] as const : []
+    };
+    const usbInterface = { interfaceNumber: 0, alternate, alternates: [alternate], claimed: true };
+    device.configuration = { configurationValue: 1, interfaces: [usbInterface] };
+    device.claimInterface.mockImplementation(async () => { usbInterface.claimed = true; });
+    device.releaseInterface.mockImplementation(async () => { usbInterface.claimed = false; });
+    const api = new BrowserXgecuWebUSB(fakeWasm(), fakeUsb(device));
+    if (outcome === "close") {
+      const connection = await api.connectProgrammer(device);
+      await api.identifyProgrammer(connection);
+      await connection.close();
+    } else {
+      await expect(api.connectProgrammer(device)).rejects.toMatchObject({ code: "WebUSBLifecycleFailed" });
+    }
+    expect(device.opened).toBe(true);
+    expect(usbInterface.claimed).toBe(true);
+    expect(device.releaseInterface).not.toHaveBeenCalled();
+  });
+
   it("releases the claimed interface before closing", async () => {
     const device = new FakeDevice();
     const programmer = await new BrowserXgecuWebUSB(fakeWasm(), {
