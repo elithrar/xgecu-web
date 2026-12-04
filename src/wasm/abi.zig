@@ -687,12 +687,13 @@ fn completeTransfer(op: *Operation, data: []const u8) !void {
             op.programmer = info.programmer;
             op.descriptor = op.device.descriptor(info.programmer);
             const protocol_capabilities = capabilities.forProgrammer(info.programmer) orelse return error.UnsupportedProgrammer;
-            try validateOperationAlgorithm(op);
             if (op.kind == .pin_check) {
                 if (!protocol_capabilities.supports_pin_check or !validPinCheck(op.device)) return error.PinCheckUnavailable;
                 op.state = .send_pin_reset;
                 return;
-            } else if (op.kind == .read) {
+            }
+            try validateOperationAlgorithm(op);
+            if (op.kind == .read) {
                 const size = memorySize(op.device, op.memory);
                 if (size == 0) return error.EmptyMemoryRegion;
                 op.data = try allocator().alloc(u8, size);
@@ -2340,4 +2341,20 @@ fn expectNextTransfer(op: *Operation, kind: TransferKind, endpoint: u8, len: u32
     try std.testing.expectEqual(kind, transfer.kind);
     try std.testing.expectEqual(endpoint, transfer.endpoint);
     try std.testing.expectEqual(len, transfer.len);
+}
+
+test "auto pin check on T56 fails as unavailable before requesting an algorithm" {
+    const device = try catalog.find("AT28C64B", .auto);
+    var op = Operation{
+        .kind = .pin_check,
+        .requested_programmer = .auto,
+        .device = device,
+        .descriptor = device.descriptor(.t48),
+        .memory = .code,
+        .state = .recv_info,
+    };
+    var info = [_]u8{0} ** packet.system_info_response_min_len;
+    info[4] = 1;
+    info[6] = 6;
+    try std.testing.expectError(error.PinCheckUnavailable, completeTransfer(&op, &info));
 }
