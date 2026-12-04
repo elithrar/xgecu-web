@@ -528,6 +528,26 @@ describe("BrowserXgecuWebUSB", () => {
     expect(device.selectAlternateInterface).toHaveBeenCalledWith(0, 1);
   });
 
+  it("uses the active command-only alternate when the adapter returns fresh descriptor objects", async () => {
+    const device = new FakeDevice();
+    const active = {
+      alternateSetting: 3,
+      endpoints: [
+        { endpointNumber: 1, direction: "in", type: "bulk" },
+        { endpointNumber: 1, direction: "out", type: "bulk" }
+      ]
+    } as const;
+    device.configuration = {
+      configurationValue: 1,
+      interfaces: [{ interfaceNumber: 0, alternate: active, alternates: [{ ...active }] }]
+    };
+    Object.defineProperty(device, "selectAlternateInterface", { value: undefined });
+    const api = new BrowserXgecuWebUSB(fakeWasm(), fakeUsb(device));
+    const connection = await api.connectProgrammer(device);
+    expect(connection.opened).toBe(true);
+    await connection.close();
+  });
+
   it("preserves the T56 command-only endpoint fallback", async () => {
     const device = new FakeDevice();
     const empty = { alternateSetting: 0, endpoints: [] } as const;

@@ -473,7 +473,7 @@ async function ensureEndpointAlternate(device: USBDeviceLike): Promise<void> {
   if (!alternate) {
     throw new XgecuWebUSBError("USB interface 0 does not expose the required bulk endpoints for this programmer.", "WebUSBLifecycleFailed");
   }
-  if (alternate === usbInterface.alternate) return;
+  if (alternate.alternateSetting === usbInterface.alternate.alternateSetting) return;
   if (!device.selectAlternateInterface) {
     throw new XgecuWebUSBError("USB interface 0 requires an unsupported alternate setting.", "WebUSBLifecycleFailed");
   }
