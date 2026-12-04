@@ -432,7 +432,7 @@ function _e(e) {
 	}
 }
 //#endregion
-//#region node_modules/.pnpm/better-result@3.0.1/node_modules/better-result/dist/index.mjs
+//#region ../xgecu-web/node_modules/.pnpm/better-result@3.0.1/node_modules/better-result/dist/index.mjs
 function _(e, t) {
 	return e === 2 ? ((...e) => e.length >= 2 ? t(e[0], e[1]) : (n) => t(n, e[0])) : e === 3 ? ((...e) => e.length >= 3 ? t(e[0], e[1], e[2]) : (n) => t(n, e[0], e[1])) : e === 4 ? ((...e) => e.length >= 4 ? t(e[0], e[1], e[2], e[3]) : (n) => t(n, e[0], e[1], e[2])) : ((...n) => n.length >= e ? t(...n) : (e) => t(e, ...n));
 }
@@ -1155,7 +1155,7 @@ async function lt(t) {
 	if (i(r.alternate)) return;
 	let a = r.alternates.find(i) ?? (t.productId === M ? r.alternates.find(ut) : void 0);
 	if (!a) throw new e("USB interface 0 does not expose the required bulk endpoints for this programmer.", "WebUSBLifecycleFailed");
-	if (a !== r.alternate) {
+	if (a.alternateSetting !== r.alternate.alternateSetting) {
 		if (!t.selectAlternateInterface) throw new e("USB interface 0 requires an unsupported alternate setting.", "WebUSBLifecycleFailed");
 		await $("select USB interface 0 alternate", () => t.selectAlternateInterface(P, a.alternateSetting));
 	}
