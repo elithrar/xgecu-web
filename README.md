@@ -127,6 +127,8 @@ See `examples/react-rom-demo` for a small React-only Vite app that can connect t
 For a complete browser example that backs up and writes a 28-pin EEPROM, see `docs/examples.md`.
 See `docs/t48-review.md` for the implementation comparison, addressed findings, and remaining limits.
 
+When passing an already-open WebUSB device to `connectProgrammer()`, the SDK preserves an existing interface 0 claim on normal close and setup rollback. Custom USB adapters can report this ownership through `USBInterfaceLike.claimed`.
+
 ## Zig API
 
 Other Zig programs can import the package module and provide their own transport:

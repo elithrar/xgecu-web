@@ -410,7 +410,10 @@ async function openAndClaim(device: USBDeviceLike, forOperation = false): Promis
       await lifecycle("select USB configuration 1", () => device.selectConfiguration(DEFAULT_CONFIGURATION));
       state.claimed = false;
     }
-    if (!state.claimed) {
+    // WebUSB claimInterface() also succeeds on an interface the caller already
+    // claimed. Record ownership only when we acquire the claim ourselves.
+    const usbInterface = device.configuration?.interfaces?.find((entry) => entry.interfaceNumber === INTERFACE_NUMBER);
+    if (!state.claimed && !usbInterface?.claimed) {
       await lifecycle("claim USB interface 0", () => device.claimInterface(INTERFACE_NUMBER));
       state.claimed = true;
     }
