@@ -55,7 +55,7 @@ pub fn endTransaction(trans: transport.Transport) Error!void {
 }
 
 pub fn readBlock(trans: transport.Transport, kind: model.MemoryKind, address: u32, out: []u8) Error!void {
-    if (out.len > packet.t56_read_payload_max or !validAddressRange(address, out.len)) return transport.Error.Io;
+    if (out.len == 0 or out.len > packet.t56_read_payload_max or !validAddressRange(address, out.len)) return transport.Error.Io;
 
     var msg = [_]u8{0} ** packet.begin_len;
     msg[0] = readCommand(kind);
@@ -546,4 +546,11 @@ test "read and write T56 JEDEC rows" {
     try std.testing.expectEqual(@as(u8, 8), fake.sent.items[12]);
     try std.testing.expectEqual(@as(u8, 4), fake.sent.items[13]);
     try std.testing.expectEqualSlices(u8, &.{ 0xab, 0xcd }, fake.sent.items[16..18]);
+}
+
+test "T56 empty read block fails without USB transfers" {
+    var fake = transport.FakeTransport.init(std.testing.allocator, &.{});
+    defer fake.deinit();
+    try std.testing.expectError(transport.Error.Io, readBlock(fake.transport(), .code, 0, &.{}));
+    try std.testing.expectEqual(@as(usize, 0), fake.send_calls);
 }
