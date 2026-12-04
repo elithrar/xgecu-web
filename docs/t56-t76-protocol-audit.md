@@ -53,7 +53,7 @@ The authoritative capability table is `src/programmer/capabilities.zig`. Native 
 
 | Area | T56 | T76 | Review result |
 |---|---|---|---|
-| USB identity | Shares VID/PID `04d8:0a53` with T48; system-info response is authoritative | Distinct PID `04d8:1a86` | Endpoint selection matches; auto mode preflights shared-PID system info before loading an algorithm |
+| USB identity | Shares VID/PID `a466:0a53` with T48; system-info response is authoritative | Distinct PID `a466:1a86` | Endpoint selection matches; auto mode preflights shared-PID system info before loading an algorithm |
 | Endpoints | EP1 command in/out | EP1 command in/out, EP2 code read, EP5 code write | Matches MiniPro and WebUSB alternate checks |
 | Algorithm format | Gzip payload is CRC-checked and padded to the next 512-byte boundary, including a full 512-byte pad when already aligned | Gzip payload is CRC-checked, then the zero-run word stream is expanded to its declared size | Local parser and pinned SHA-256/size validation match MiniPro behavior |
 | Algorithm upload | `0x26` 8-byte header, then the complete padded payload on EP1 | `0x26` BEGIN and ACK; full 512-byte EP1 frames containing 8-byte headers plus up to 504 data bytes; END and ACK | Packet construction matches for protocol `0x07` |
