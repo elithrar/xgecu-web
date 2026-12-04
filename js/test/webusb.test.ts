@@ -298,6 +298,22 @@ describe("BrowserXgecuWebUSB", () => {
     expect(device.opened).toBe(false);
   });
 
+  it("retains a caller-opened interface claim for retry when release fails", async () => {
+    const device = new FakeDevice();
+    device.opened = true;
+    const close = vi.spyOn(device, "close");
+    const programmer = await new BrowserXgecuWebUSB(fakeWasm(), fakeUsb(device)).connectProgrammer(device);
+    device.failRelease = true;
+
+    await expect(programmer.close()).rejects.toMatchObject({ code: "WebUSBLifecycleFailed" });
+    expect(device.releaseInterface).toHaveBeenCalledTimes(1);
+    device.failRelease = false;
+    await programmer.close();
+    expect(device.releaseInterface).toHaveBeenCalledTimes(2);
+    expect(close).not.toHaveBeenCalled();
+    expect(device.opened).toBe(true);
+  });
+
   it("still closes when interface release fails", async () => {
     const device = new FakeDevice();
     device.failRelease = true;
