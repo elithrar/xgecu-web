@@ -190,6 +190,12 @@ pub fn writeROM(
     // leave a programmed target without the requested verification pass.
     const verify_buffer = if (options.verify) try allocator.alloc(u8, data.len) else null;
     defer if (verify_buffer) |buffer| allocator.free(buffer);
+    // T48 writes one padded frame per block. Reserve that scratch space before
+    // BEGIN so an allocation failure cannot interrupt an erased or partially written chip.
+    const t48_scratch = if (info.programmer == .t48) try allocator.alloc(u8, descriptor.write_buffer_size) else null;
+    defer if (t48_scratch) |buffer| allocator.free(buffer);
+    var t48_block_buffer = std.heap.FixedBufferAllocator.init(t48_scratch orelse &.{});
+    const block_allocator = if (t48_scratch != null) t48_block_buffer.allocator() else allocator;
     var t76_fpga_dirty = false;
     errdefer if (t76_fpga_dirty) trans.quarantineOnCleanupFailure(t76.resetFpga(trans));
     var protocol_open = false;
@@ -248,7 +254,7 @@ pub fn writeROM(
     const chunk_size = @max(@as(usize, descriptor.write_buffer_size), 1);
     while (offset < data.len) {
         const len = @min(chunk_size, data.len - offset);
-        try protocol.writeBlock(allocator, info.programmer, trans, descriptor, options.memory, @intCast(offset), data.len, data[offset .. offset + len]);
+        try protocol.writeBlock(block_allocator, info.programmer, trans, descriptor, options.memory, @intCast(offset), data.len, data[offset .. offset + len]);
         if (capabilities.forProgrammer(info.programmer).?.status_after_write_block) {
             const status = try protocol.requestStatus(info.programmer, trans);
             if (status.overcurrent != 0) return Error.Overcurrent;
@@ -717,4 +723,39 @@ test "writeROM allocates verification storage before begin transaction" {
     try std.testing.expectEqual(@as(usize, protocol_bytes.packet.system_info_request_len), fake.sent.items.len);
     try std.testing.expect(std.mem.indexOfScalar(u8, fake.sent.items, protocol_bytes.command.begin_transaction) == null);
     try std.testing.expect(std.mem.indexOfScalar(u8, fake.sent.items, protocol_bytes.command.write_code) == null);
+}
+
+test "T48 writeROM reserves payload storage before erase" {
+    var response = [_]u8{0} ** protocol_bytes.packet.system_info_response_len;
+    response[4] = 1;
+    response[6] = 7;
+    const target = [_]u8{0xff} ** 512;
+    const image = [_]u8{0xaa} ** 8192;
+    var fake = transport_mod.FakeTransport.init(std.testing.allocator, &response);
+    defer fake.deinit();
+    fake.payload_response = &target;
+
+    // Enough for the blank-check block and verification image, but not one write block.
+    var storage: [target.len + image.len]u8 = undefined;
+    var fixed = std.heap.FixedBufferAllocator.init(&storage);
+    try std.testing.expectError(error.OutOfMemory, writeROM(fixed.allocator(), fake.transport(), "AT28C64B", &image, .{ .programmer = .t48 }));
+    try std.testing.expectEqual(@as(usize, protocol_bytes.packet.system_info_request_len), fake.sent.items.len);
+}
+
+test "T48 writeROM reuses one payload buffer for full blocks and the padded tail" {
+    var response = [_]u8{0} ** protocol_bytes.packet.system_info_response_len;
+    response[4] = 1;
+    response[6] = 7;
+    const image = [_]u8{0xaa} ** 257;
+    var fake = transport_mod.FakeTransport.init(std.testing.allocator, &response);
+    defer fake.deinit();
+    fake.payload_response = &image;
+
+    var storage: [image.len + 128]u8 = undefined;
+    var fixed = std.heap.FixedBufferAllocator.init(&storage);
+    try writeROM(fixed.allocator(), fake.transport(), "AT28C64B", &image, .{ .programmer = .t48, .erase = false });
+    try std.testing.expectEqual(@as(usize, 3), fake.write_payload_calls);
+    try std.testing.expectEqual(@as(usize, 384), fake.payload_sent.items.len);
+    try std.testing.expectEqualSlices(u8, &image, fake.payload_sent.items[0..image.len]);
+    try std.testing.expect(std.mem.allEqual(u8, fake.payload_sent.items[image.len..], 0));
 }
