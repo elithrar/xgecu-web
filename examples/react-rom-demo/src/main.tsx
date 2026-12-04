@@ -9,6 +9,7 @@ import { LayerCard } from "@cloudflare/kumo/components/layer-card";
 import { Select } from "@cloudflare/kumo/components/select";
 import { Text } from "@cloudflare/kumo/components/text";
 import { createProgrammer } from "xgecu-web";
+import wasmUrl from "xgecu-web/xgecu_web.wasm?url";
 import type { DeviceSummary, ProgrammerConnection, RomProgressEvent, XgecuWebUSB } from "xgecu-web";
 import { closeProgrammerConnection, hasPendingProgrammerCloses, retryProgrammerCloses, subscribeProgrammerCleanup } from "./programmer-cleanup";
 import "@cloudflare/kumo/styles/standalone";
@@ -38,6 +39,8 @@ function App() {
   const [writeImage, setWriteImage] = useState<Uint8Array | null>(null);
   const [downloadUrl, setDownloadUrl] = useState<string | undefined>();
   const [skipIdCheck, setSkipIdCheck] = useState(false);
+  const [failedContactTargets, setFailedContactTargets] = useState<ReadonlySet<string>>(() => new Set());
+  const contactsBlocked = failedContactTargets.has(selectedDevice);
   const [confirmWrite, setConfirmWrite] = useState(false);
   const [status, setStatus] = useState("Loading Wasm...");
   const [busy, setBusy] = useState(false);
@@ -65,7 +68,7 @@ function App() {
 
   useEffect(() => {
     let cancelled = false;
-    programmerApiPromise ??= createProgrammer();
+    programmerApiPromise ??= createProgrammer({ wasmUrl });
     programmerApiPromise
       .then((created) => {
         if (cancelled) return;
@@ -114,7 +117,7 @@ function App() {
     backup && selectedSummary && backup.data.every((byte) => byte === selectedSummary.blankValue)
   );
   const canWrite = Boolean(
-    api && hardwareReady && writeImage && backup && !busy &&
+    api && hardwareReady && !contactsBlocked && writeImage && backup && !busy &&
     backup.target === selectedDevice && backup.connectionId === connectionSequence.current &&
     writeImage.byteLength === backup.data.byteLength &&
     (selectedSummary?.canErase || backupIsBlank) && confirmWrite
@@ -139,6 +142,7 @@ function App() {
     setBackup(null);
     setWriteImage(null);
     setConfirmWrite(false);
+    setSkipIdCheck(false);
   }, [selectedDevice]);
 
   async function connect() {
@@ -170,7 +174,9 @@ function App() {
       connectionSequence.current += 1;
       programmerRef.current = connection;
       setProgrammer(connection);
+      setSkipIdCheck(false);
       pendingConnection.current = null;
+      setFailedContactTargets(new Set());
       setBackup(null);
       setWriteImage(null);
       setConfirmWrite(false);
@@ -223,7 +229,7 @@ function App() {
   }
 
   async function readRom() {
-    if (!api || !programmer || !hardwareReady || activeToken.current) return;
+    if (!api || !programmer || !hardwareReady || contactsBlocked || activeToken.current) return;
     const token = Symbol("read");
     activeToken.current = token;
     const target = selectedDevice;
@@ -293,6 +299,10 @@ function App() {
 
   async function checkPins() {
     if (!api || !programmer || !hardwareReady || !selectedSummary?.supportsPinCheck || activeToken.current) return;
+    // Reseating the chip can invalidate the previous backup and write approval.
+    setFailedContactTargets((targets) => new Set(targets).add(selectedDevice));
+    setBackup(null);
+    setConfirmWrite(false);
     const token = Symbol("pin-check");
     activeToken.current = token;
     const controller = new AbortController();
@@ -314,6 +324,11 @@ function App() {
       activeOperation.current = operation;
       const result = await operation;
       if (result.passed) {
+        setFailedContactTargets((targets) => {
+          const remaining = new Set(targets);
+          remaining.delete(selectedDevice);
+          return remaining;
+        });
         setStatus(`Contact check passed on ${result.checkedPins.length} device pins.`);
       } else {
         setStatus(`Check contact on device pins: ${result.badPins.join(", ")}.`);
@@ -344,7 +359,7 @@ function App() {
   }
 
   async function writeRom() {
-    if (!api || !programmer || !hardwareReady || !writeImage || !backup || !selectedSummary || !confirmWrite || activeToken.current) return;
+    if (!api || !programmer || !hardwareReady || contactsBlocked || !writeImage || !backup || !selectedSummary || !confirmWrite || activeToken.current) return;
     if (backup.target !== selectedDevice || backup.connectionId !== connectionSequence.current) return;
     if (writeImage.byteLength !== backup.data.byteLength) {
       setStatus(`Image size mismatch: expected ${backup.data.byteLength} bytes, got ${writeImage.byteLength}.`);
@@ -505,6 +520,9 @@ function App() {
           >
             Check pin contacts
           </Button>
+          {contactsBlocked && !busy ? (
+            <Text variant="secondary">Reseat the chip and pass a contact check before reading or writing.</Text>
+          ) : null}
           {selectedSummary && !selectedSummary.supportsPinCheck ? (
             <Text variant="secondary">No T48 pin-contact map is available for this target.</Text>
           ) : null}
@@ -516,7 +534,7 @@ function App() {
           <Text variant="heading3" as="h2">Read Backup</Text>
         </LayerCard.Secondary>
         <LayerCard.Primary className="panel-body actions">
-          <Button variant="primary" disabled={!api || !hardwareReady || busy} onClick={() => void readRom()}>
+          <Button variant="primary" disabled={!api || !hardwareReady || contactsBlocked || busy} onClick={() => void readRom()}>
             Read ROM
           </Button>
           <LinkButton

@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { WebUSBTransferError, XgecuWebUSBError } from "../src/errors";
-import { BrowserXgecuWebUSB, createProgrammer, performWebUSBTransfer } from "../src/webusb";
+import { BrowserXgecuWebUSB, WebUSBProgrammerConnection, createProgrammer, performWebUSBTransfer } from "../src/webusb";
 import type { USBConfigurationLike, USBDeviceLike, USBNavigatorLike } from "../src/types";
 import type { UsbTransferHandler, WasmBridge } from "../src/wasm";
 
@@ -212,6 +212,66 @@ describe("BrowserXgecuWebUSB", () => {
     }
   });
 
+  it.each(["read", "write", "contacts"] as const)(
+    "blocks %s when the operation-time model contradicts a T56 probe",
+    async (operation) => {
+      const device = new FakeDevice();
+      const t56 = new Uint8Array(80);
+      t56[4] = 1;
+      t56[6] = 6;
+      const t48 = t56.slice();
+      t48[6] = 7;
+      device.in = [t56, t48];
+      vi.stubGlobal("fetch", async () => new Response(readFileSync(new URL("../../dist/xgecu_web.wasm", import.meta.url))));
+      try {
+        const api = await createProgrammer({ usb: fakeUsb(device) });
+        const programmer = await api.connectProgrammer(device);
+        try {
+          expect(await api.identifyProgrammer(programmer)).toBe("t56");
+          const options = { programmer, device: "AT28C64B" };
+          const run = operation === "read" ? api.readROM(options)
+            : operation === "write" ? api.writeROM({ ...options, data: new Uint8Array(8192) })
+            : api.checkPinContacts(options);
+          await expect(run).rejects.toMatchObject({
+            code: operation === "contacts" ? "PinCheckUnavailable" : "ProgrammerMismatch",
+          });
+          expect(device.out.every(({ endpoint, data }) => endpoint === 1 && data[0] === 0)).toBe(true);
+        } finally {
+          await programmer.close();
+        }
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    }
+  );
+
+  it.each(["read", "contacts"] as const)(
+    "blocks a T48 %s on the T76 USB product ID",
+    async (operation) => {
+      const device = new FakeDevice();
+      device.productId = 0x1a86;
+      const response = new Uint8Array(80);
+      response[4] = 1;
+      response[6] = 7;
+      device.in = [response];
+      vi.stubGlobal("fetch", async () => new Response(readFileSync(new URL("../../dist/xgecu_web.wasm", import.meta.url))));
+      try {
+        const api = await createProgrammer({ usb: fakeUsb(device) });
+        const programmer = await api.connectProgrammer(device);
+        try {
+          const options = { programmer, programmerKind: "t48" as const, device: "AT28C64B" };
+          await expect(operation === "read" ? api.readROM(options) : api.checkPinContacts(options))
+            .rejects.toMatchObject({ code: "ProgrammerMismatch" });
+          expect(device.out).toHaveLength(0);
+        } finally {
+          await programmer.close();
+        }
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    }
+  );
+
   it("browses the catalog without WebUSB and rejects hardware access when unavailable", async () => {
     vi.stubGlobal("navigator", {});
     try {
@@ -285,6 +345,33 @@ describe("BrowserXgecuWebUSB", () => {
     expect(device.claimInterface).toHaveBeenCalledWith(0);
   });
 
+  it.each(["close", "setup failure"] as const)("preserves a caller's preclaimed interface on %s", async (outcome) => {
+    const device = new FakeDevice();
+    device.opened = true;
+    const alternate = {
+      alternateSetting: 0,
+      endpoints: outcome === "close" ? [
+        { endpointNumber: 1, direction: "in", type: "bulk" },
+        { endpointNumber: 1, direction: "out", type: "bulk" }
+      ] as const : []
+    };
+    const usbInterface = { interfaceNumber: 0, alternate, alternates: [alternate], claimed: true };
+    device.configuration = { configurationValue: 1, interfaces: [usbInterface] };
+    device.claimInterface.mockImplementation(async () => { usbInterface.claimed = true; });
+    device.releaseInterface.mockImplementation(async () => { usbInterface.claimed = false; });
+    const api = new BrowserXgecuWebUSB(fakeWasm(), fakeUsb(device));
+    if (outcome === "close") {
+      const connection = await api.connectProgrammer(device);
+      await api.identifyProgrammer(connection);
+      await connection.close();
+    } else {
+      await expect(api.connectProgrammer(device)).rejects.toMatchObject({ code: "WebUSBLifecycleFailed" });
+    }
+    expect(device.opened).toBe(true);
+    expect(usbInterface.claimed).toBe(true);
+    expect(device.releaseInterface).not.toHaveBeenCalled();
+  });
+
   it("releases the claimed interface before closing", async () => {
     const device = new FakeDevice();
     const programmer = await new BrowserXgecuWebUSB(fakeWasm(), {
@@ -296,6 +383,22 @@ describe("BrowserXgecuWebUSB", () => {
 
     expect(device.releaseInterface).toHaveBeenCalledWith(0);
     expect(device.opened).toBe(false);
+  });
+
+  it("retains a caller-opened interface claim for retry when release fails", async () => {
+    const device = new FakeDevice();
+    device.opened = true;
+    const close = vi.spyOn(device, "close");
+    const programmer = await new BrowserXgecuWebUSB(fakeWasm(), fakeUsb(device)).connectProgrammer(device);
+    device.failRelease = true;
+
+    await expect(programmer.close()).rejects.toMatchObject({ code: "WebUSBLifecycleFailed" });
+    expect(device.releaseInterface).toHaveBeenCalledTimes(1);
+    device.failRelease = false;
+    await programmer.close();
+    expect(device.releaseInterface).toHaveBeenCalledTimes(2);
+    expect(close).not.toHaveBeenCalled();
+    expect(device.opened).toBe(true);
   });
 
   it("still closes when interface release fails", async () => {
@@ -425,6 +528,37 @@ describe("BrowserXgecuWebUSB", () => {
     expect(device.selectAlternateInterface).toHaveBeenCalledWith(0, 1);
   });
 
+  it.each(["none", "command", "full"] as const)("uses the active command-only alternate despite fresh descriptors (earlier alternate: %s)", async (earlier) => {
+    const device = new FakeDevice();
+    const active = {
+      alternateSetting: 3,
+      endpoints: [
+        { endpointNumber: 1, direction: "in", type: "bulk" },
+        { endpointNumber: 1, direction: "out", type: "bulk" }
+      ]
+    } as const;
+    const other = {
+      alternateSetting: 0,
+      endpoints: earlier === "full" ? [...active.endpoints,
+        { endpointNumber: 2, direction: "in", type: "bulk" } as const,
+        { endpointNumber: 2, direction: "out", type: "bulk" } as const
+      ] : active.endpoints
+    };
+    device.configuration = {
+      configurationValue: 1,
+      interfaces: [{
+        interfaceNumber: 0,
+        alternate: active,
+        alternates: earlier === "none" ? [{ ...active }] : [other, { ...active }]
+      }]
+    };
+    Object.defineProperty(device, "selectAlternateInterface", { value: undefined });
+    const api = new BrowserXgecuWebUSB(fakeWasm(), fakeUsb(device));
+    const connection = await api.connectProgrammer(device);
+    expect(connection.opened).toBe(true);
+    await connection.close();
+  });
+
   it("preserves the T56 command-only endpoint fallback", async () => {
     const device = new FakeDevice();
     const empty = { alternateSetting: 0, endpoints: [] } as const;
@@ -445,14 +579,78 @@ describe("BrowserXgecuWebUSB", () => {
     vi.spyOn(wasm, "identifyProgrammer").mockResolvedValue("t56");
     const requirement = { programmer: "t56", name: "ROM28P41", size: 3, sha256: "11".repeat(32) } as const;
     vi.spyOn(wasm, "resolveDevice").mockReturnValue({ ...fakeDeviceSummary(), supportsT56: true, algorithms: [requirement] });
+    const startRead = vi.spyOn(wasm, "startReadROM");
     const startWrite = vi.spyOn(wasm, "startWriteROM");
     const provider = vi.fn(async () => new Uint8Array([1, 2, 3]));
     const api = new BrowserXgecuWebUSB(wasm, fakeUsb(device), provider);
     const programmer = await api.connectProgrammer(device);
     expect(device.selectAlternateInterface).toHaveBeenCalledWith(0, 3);
+    await api.readROM({ programmer, device: "AT28C64B" });
+    expect(startRead).toHaveBeenCalledWith(expect.objectContaining({ programmer: "t56", t56Algorithm: new Uint8Array([1, 2, 3]) }));
     await api.writeROM({ programmer, device: "AT28C64B", data: new Uint8Array(8192) });
     expect(provider).toHaveBeenCalledWith(requirement);
     expect(startWrite).toHaveBeenCalledWith(expect.objectContaining({ programmer: "t56", t56Algorithm: new Uint8Array([1, 2, 3]) }));
+  });
+
+  it("prefers a T48 read-capable alternate over command-only fallback", async () => {
+    const device = new FakeDevice();
+    const command = {
+      alternateSetting: 0,
+      endpoints: [
+        { endpointNumber: 1, direction: "in", type: "bulk" },
+        { endpointNumber: 1, direction: "out", type: "bulk" }
+      ]
+    } as const;
+    const read = {
+      alternateSetting: 1,
+      endpoints: [...command.endpoints, { endpointNumber: 2, direction: "in", type: "bulk" }]
+    } as const;
+    device.configuration = { configurationValue: 1, interfaces: [{ interfaceNumber: 0, alternate: command, alternates: [command, read] }] };
+    const api = new BrowserXgecuWebUSB(fakeWasm(), fakeUsb(device));
+    const programmer = await api.connectProgrammer(device);
+    try {
+      await api.readROM({ programmer, programmerKind: "t48", device: "AT28C64B" });
+      expect(device.selectAlternateInterface).toHaveBeenCalledWith(0, 1);
+    } finally {
+      await programmer.close();
+    }
+  });
+
+  it.each(["t48", "auto"] as const)("blocks a %s read before powering a T48 missing payload IN", async (programmerKind) => {
+    const device = new FakeDevice();
+    const alternate = {
+      alternateSetting: 0,
+      endpoints: [
+        { endpointNumber: 1, direction: "in", type: "bulk" },
+        { endpointNumber: 1, direction: "out", type: "bulk" },
+        { endpointNumber: 2, direction: "out", type: "bulk" }
+      ]
+    } as const;
+    device.configuration = { configurationValue: 1, interfaces: [{ interfaceNumber: 0, alternate, alternates: [alternate] }] };
+    const info = new Uint8Array(80);
+    info[4] = 1;
+    info[6] = 7;
+    device.in = [info];
+    const transferIn = device.transferIn.bind(device);
+    vi.spyOn(device, "transferIn").mockImplementation((endpoint, length) => {
+      if (endpoint === 2) throw new DOMException("Endpoint 2 IN is unavailable", "NotFoundError");
+      return transferIn(endpoint, length);
+    });
+    vi.stubGlobal("fetch", async () => new Response(readFileSync(new URL("../../dist/xgecu_web.wasm", import.meta.url))));
+    try {
+      const api = await createProgrammer({ usb: fakeUsb(device) });
+      const programmer = await api.connectProgrammer(device);
+      try {
+        await expect(api.readROM({ programmer, programmerKind, device: "AT28C64B@DIP28" })).rejects.toMatchObject({
+          code: programmerKind === "auto" ? "ProgrammerMismatch" : "WebUSBLifecycleFailed"
+        });
+        expect(device.out.map(({ data }) => data[0])).toEqual(programmerKind === "auto" ? [0] : []);
+      } finally {
+        await programmer.close();
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it.each(["t48", "auto"] as const)("blocks a %s write before powering a T48 missing payload OUT", async (programmerKind) => {
@@ -594,7 +792,7 @@ describe("BrowserXgecuWebUSB", () => {
     expect(identifyProgrammer).toHaveBeenCalledOnce();
     expect(provider).toHaveBeenCalledWith(requirement);
     expect(startReadROM).toHaveBeenCalledWith(expect.objectContaining({
-      programmer: "auto",
+      programmer: "t56",
       t56Algorithm: new Uint8Array([1, 2, 3])
     }));
   });
@@ -608,6 +806,51 @@ describe("BrowserXgecuWebUSB", () => {
     await expect(api.readROM({ programmer, device: "AT28C64B" })).rejects.toMatchObject({ code: "WebUSBLifecycleFailed" });
 
     expect(device.claimInterface).toHaveBeenCalledOnce();
+  });
+
+  it("requires an explicit reconnect even after repeated operations on a lost session", async () => {
+    const device = new FakeDevice();
+    const api = new BrowserXgecuWebUSB(fakeWasm(), fakeUsb(device));
+    const stale = await api.connectProgrammer(device);
+    await device.close();
+    const read = (programmer: typeof stale) => api.readROM({ programmer, device: "AT28C64B" });
+    await expect(read(stale)).rejects.toMatchObject({ code: "WebUSBLifecycleFailed" });
+    await expect(read(stale)).rejects.toMatchObject({ code: "WebUSBLifecycleFailed" });
+    const raw = new WebUSBProgrammerConnection(device);
+    await expect(read(raw)).rejects.toMatchObject({ code: "WebUSBLifecycleFailed" });
+    expect(device.opened).toBe(false);
+    expect(device.out).toHaveLength(0);
+    // An external owner reopening the raw device cannot restore the old wrappers.
+    await device.open();
+    await expect(read(stale)).rejects.toMatchObject({ code: "WebUSBLifecycleFailed" });
+    await raw.close();
+    await stale.close();
+    const fresh = await api.connectProgrammer(device);
+    await expect(read(fresh)).resolves.toEqual(fakeReadResult());
+    await fresh.close();
+    expect(device.opened).toBe(true);
+    await device.close();
+  });
+
+  it("keeps stale wrappers out of a reconnected USB session", async () => {
+    const device = new FakeDevice();
+    const api = new BrowserXgecuWebUSB(fakeWasm(), fakeUsb(device));
+    const stale = await api.requestProgrammer();
+    const otherStale = await api.connectProgrammer(device);
+    await device.close();
+
+    const reconnected = await api.connectProgrammer(device);
+    await expect(api.writeROM({ programmer: stale, device: "AT28C64B", data: new Uint8Array(8192) }))
+      .rejects.toMatchObject({ code: "WebUSBLifecycleFailed" });
+    expect(device.out).toHaveLength(0);
+    expect(stale.opened).toBe(false);
+    await stale.close();
+    expect(reconnected.opened).toBe(true);
+    await api.readROM({ programmer: reconnected, device: "AT28C64B" });
+    await reconnected.close();
+    expect(device.opened).toBe(false);
+    await otherStale.close();
+    expect(device.releaseInterface).toHaveBeenCalledOnce();
   });
 
   it("keeps a shared device open until all connection wrappers close", async () => {
@@ -679,6 +922,33 @@ describe("BrowserXgecuWebUSB", () => {
       expect(device.opened).toBe(false);
     }
   );
+
+  it("retries a failed setup rollback release when the existing wrapper closes", async () => {
+    const device = new FakeDevice();
+    device.opened = true;
+    const endpoints = [1, 2].flatMap((endpointNumber) => (["in", "out"] as const).map((direction) => ({
+      endpointNumber, direction, type: "bulk" as const
+    })));
+    const usable = { alternateSetting: 1, endpoints };
+    const idle = { alternateSetting: 0, endpoints: [] };
+    const usbInterface = { interfaceNumber: 0, alternate: usable, alternates: [idle, usable] };
+    device.configuration = { configurationValue: 1, interfaces: [usbInterface] };
+    const api = new BrowserXgecuWebUSB(fakeWasm(), fakeUsb(device));
+    const connection = await api.connectProgrammer(device);
+
+    await device.selectAlternateInterface(0, 0);
+    device.selectAlternateInterface.mockRejectedValueOnce(new Error("alternate unavailable"));
+    device.releaseInterface.mockRejectedValueOnce(new Error("release failed"));
+    await expect(api.readROM({ programmer: connection, device: "AT28C64B" })).rejects.toMatchObject({
+      code: "WebUSBLifecycleFailed"
+    });
+    expect(device.releaseInterface).toHaveBeenCalledTimes(1);
+    expect(device.out).toHaveLength(0);
+
+    await connection.close();
+    expect(device.releaseInterface).toHaveBeenCalledTimes(2);
+    expect(device.opened).toBe(true);
+  });
 
   it("does not take ownership of an externally opened device when setup fails", async () => {
     const device = new FakeDevice();
@@ -921,6 +1191,71 @@ describe("BrowserXgecuWebUSB", () => {
 
     await expect(api.writeROM({ programmer, device: "AT28C64B", data: new Uint8Array(8192), skipIdCheck: "false" } as never)).rejects.toMatchObject({ code: "InvalidInput" });
     await expect(api.writeROM({ programmer, device: "AT28C64B", data: new Uint8Array(8192), eraseNumFuses: 1.5 })).rejects.toMatchObject({ code: "InvalidInput" });
+  });
+
+  it.each([
+    ["read", "before"], ["read", "during"], ["write", "before"], ["write", "during"],
+  ] as const)("honors %s cancellation %s the algorithm probe", async (operation, timing) => {
+    vi.stubGlobal("fetch", async () => new Response(readFileSync(new URL("../../dist/xgecu_web.wasm", import.meta.url))));
+    try {
+      const device = new FakeDevice();
+      const info = new Uint8Array(80);
+      info[4] = 1;
+      info[6] = 6;
+      device.in = [info];
+      const provider = vi.fn(async () => new Uint8Array(0));
+      const api = await createProgrammer({ usb: fakeUsb(device), algorithmProvider: provider });
+      const programmer = await api.connectProgrammer(device);
+      try {
+        const controller = new AbortController();
+        if (timing === "during") {
+          const send = device.transferOut.bind(device);
+          vi.spyOn(device, "transferOut").mockImplementationOnce(async (endpoint, data) => {
+            const result = await send(endpoint, data);
+            controller.abort();
+            return result;
+          });
+        }
+        const options = { programmer, device: "AT28C64B", signal: controller.signal };
+        const pending = operation === "read"
+          ? api.readROM(options)
+          : api.writeROM({ ...options, data: new Uint8Array(8192) });
+        if (timing === "before") controller.abort();
+        await expect(pending).rejects.toMatchObject({ code: "OperationAborted" });
+        expect(device.out).toEqual(timing === "before" ? [] : [{ endpoint: 1, data: new Uint8Array(5) }]);
+        expect(device.in).toHaveLength(timing === "before" ? 1 : 0);
+        expect(provider).not.toHaveBeenCalled();
+      } finally {
+        await programmer.close();
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each(["read", "write"] as const)("releases a cancelled %s while a T56 algorithm provider is pending", async (operation) => {
+    const device = new FakeDevice();
+    const controller = new AbortController();
+    const provider = vi.fn(async () => {
+      queueMicrotask(() => controller.abort());
+      return new Promise<Uint8Array>(() => {});
+    });
+    vi.stubGlobal("fetch", async () => new Response(readFileSync(new URL("../../dist/xgecu_web.wasm", import.meta.url))));
+    try {
+      const api = await createProgrammer({ usb: fakeUsb(device), algorithmProvider: provider });
+      const programmer = await api.requestProgrammer();
+      const options = { programmer, programmerKind: "t56" as const, device: "AT28C64B", signal: controller.signal };
+      const pending = operation === "read"
+        ? api.readROM(options)
+        : api.writeROM({ ...options, data: new Uint8Array(8192) });
+      await expect(pending).rejects.toMatchObject({ code: "OperationAborted" });
+      expect(provider).toHaveBeenCalledOnce();
+      expect(device.out).toEqual([]);
+      await programmer.close();
+      expect(device.opened).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("does not open a device for a pre-aborted operation", async () => {

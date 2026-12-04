@@ -6,26 +6,28 @@ This package is intentionally scoped to T48, T56, and T76 hardware, with a Zig c
 
 The ROM-focused catalog includes specific 28-pin EEPROM and EPROM profiles used in automotive and vintage-computing work. T56 and T76 operations require a user-supplied local algorithm source; vendor payloads are not committed, bundled, downloaded, or redistributed by this project.
 
+Native T48 and T56 [fuse writes](docs/api.md#native-zig-fuse-writes) require a complete fuse-word payload.
+
 ## Install as a dependency
 
 Install the tagged release directly from GitHub until the package is published to the npm registry. Run one of these commands from your application's root:
 
 ```sh
-npm install "github:elithrar/xgecu-web#v0.1.0"
+npm install "github:elithrar/xgecu-web#v0.1.1"
 ```
 
 ```sh
-pnpm add "github:elithrar/xgecu-web#v0.1.0"
+pnpm add "github:elithrar/xgecu-web#v0.1.1"
 ```
 
-Both commands add `xgecu-web` to your application's dependencies and pin it to the `v0.1.0` tag.
+Both commands add `xgecu-web` to your application's dependencies and pin it to the `v0.1.1` tag.
 
 ## Build from source
 
 Building requires Node.js 22, pnpm 9.15.4, and Zig 0.16.0. To build the tagged release:
 
 ```sh
-git clone --branch v0.1.0 --depth 1 https://github.com/elithrar/xgecu-web.git
+git clone --branch v0.1.1 --depth 1 https://github.com/elithrar/xgecu-web.git
 cd xgecu-web
 corepack enable
 pnpm install --frozen-lockfile
@@ -127,6 +129,8 @@ See `examples/react-rom-demo` for a small React-only Vite app that can connect t
 For a complete browser example that backs up and writes a 28-pin EEPROM, see `docs/examples.md`.
 See `docs/t48-review.md` for the implementation comparison, addressed findings, and remaining limits.
 
+When passing an already-open WebUSB device to `connectProgrammer()`, the SDK preserves an existing interface 0 claim on normal close and setup rollback. Custom USB adapters can report this ownership through `USBInterfaceLike.claimed`.
+
 ## Zig API
 
 Other Zig programs can import the package module and provide their own transport:
@@ -157,6 +161,8 @@ defer allocator.free(bytes);
 ## Chip catalog
 
 Browser builds use a static catalog generated from `data/catalog.json` into `src/catalog/generated.zig`.
+
+The native Zig SPI autodetect probe supports 8- and 16-pin packages. T56 callers must provide the matching SPI25F11 or SPI25F21 algorithm through `spiAutodetectWithAlgorithm`. See [the native API](docs/api.md#native-zig-spi-autodetection).
 
 Each `DeviceRecord` contains the sourced protocol, voltage, package, timing, buffer, erase, ID, and pin-map fields needed by the applicable programmer. T56 and T76 entries contain only an algorithm name, decoded size, and SHA-256 requirement. Algorithm bytes never enter the catalog or generated bundle.
 

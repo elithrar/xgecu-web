@@ -15,6 +15,15 @@ erase/write operations, and cancellation cleanup are never automatically replaye
 After a failed close, retain the connection and explicitly retry cleanup before
 reconnecting; a successful USB close does not clear hardware-cleanup quarantine.
 
+## Native Zig fuse writes
+
+Native Zig `t48.writeFuses` and `t56.writeFuses` accept data-bearing fuse
+writes. For configuration fuses the count specifies the number of words.
+For user and lock fuses it specifies bytes per word. The device descriptor
+selects the 1- or 2-byte word width, including the 8-bit user IDs on PIC18F
+and PIC18J. Supply complete words within the 56-byte payload. The helpers reject empty writes,
+including the separate PLD security-bit command that carries no fuse data.
+
 ## Core types
 
 ```ts
@@ -240,7 +249,7 @@ const data = await api.readROM({
 The returned `Uint8Array` length is the catalogued memory size for the selected memory region.
 Leave `skipIdCheck` at its default `false` unless you have an independent target-identification step.
 Pass an `AbortSignal` as `signal` to cancel before the next USB transfer.
-Progress callbacks are emitted when the public phase, offset, or total changes; internal USB transfers that leave all three values unchanged do not produce duplicate events. Async callbacks are awaited, and a rejected callback aborts the operation.
+Progress callbacks are emitted when the public phase, offset, or total changes; internal USB transfers that leave all three values unchanged do not produce duplicate events. Async callbacks are awaited, and a rejected callback aborts the operation. Cancellation stops waiting for a pending progress callback or local algorithm provider so the programmer can run its cleanup. If programmer identification is already in flight, the library consumes the response before releasing the connection. Once the final transfer succeeds and the operation reaches the done phase, cancellation preserves its completed result.
 
 ## `checkPinContacts(options)`
 
@@ -336,5 +345,18 @@ Most applications should use `createProgrammer()`. The package also exports:
 - `performWebUSBTransfer()` for mapping a Wasm transfer request to `USBDevice.transferOut()`/`transferIn()`.
 - Error classes: `XgecuWebUSBError`, `WebUSBUnavailableError`, and `WebUSBTransferError`.
 
+The low-level ROM start methods report preflight failures through `XgecuWebUSBError.code`, including `DeviceNotFound`, `InputTooLarge`, `EmptyMemoryRegion`, and `ProtectionUnsupported`. These failures happen before any USB transfer.
+
 Wasm operation handles are opaque, single-use tokens owned by the creating bridge, not raw Wasm pointers. A consumed or disposed token cannot run or dispose a later operation even when the Wasm allocator reuses its address. `WasmBridge.runOperation()` rejects duplicate runners and always destroys its handle in a `finally` block. Call `disposeOperation()` for an operation that was started but will not be run. If transaction cleanup fails after an operation error, the high-level API attempts to close the USB session and quarantines that device for the page lifetime. A software reconnect cannot clear this state. Disconnect USB power, then reload the page before reconnecting; the browser cannot verify that physical power was removed.
-The native Zig `Transport` vtable reports the number of bytes transferred for command and payload I/O. Its public wrappers reject short sends, writes, and reads as `transport.Error.Io`, so adapters must not report success for a partial transfer.
+The native Zig `Transport` vtable reports the number of bytes transferred for command and payload I/O. Adapters must report the actual transfer count. `send`, `writePayload`, and `readPayload` require an exact byte count. `readPayloadAtLeast` accepts a count between the required logical length and the supplied buffer length, inclusive. Counts outside the applicable range return `transport.Error.Io`.
+
+### Native Zig SPI autodetection
+
+The low-level Zig T48 probe accepts 8- and 16-pin SPI packages. For T56, call
+`t56.spiAutodetectWithAlgorithm(transport, package_pins, bitstream)` with the
+decoded, padded Xgpro V12.90 SPI25F11 (8 pins) or SPI25F21 (16 pins) algorithm.
+The T56 probe checks its size and SHA-256, uploads it, then requests the ID.
+The older two-argument T56 entry point returns `AlgorithmUnavailable` for a
+supported package because it has no algorithm input.
+
+For native Zig callers, an interrupted T56 page write returns `T56WriteInterrupted` and closes the transport. The programmer may still expect page bytes on EP1. Disconnect USB power before starting a new session.

@@ -3,6 +3,7 @@
 const std = @import("std");
 const endian = @import("../core/endian.zig");
 const logic = @import("../core/logic.zig");
+const logic_vector = @import("logic_vector.zig");
 const model = @import("../core/model.zig");
 const capabilities = @import("capabilities.zig");
 const protocol_bytes = @import("protocol_bytes.zig");
@@ -14,6 +15,7 @@ const packet = protocol_bytes.packet;
 
 pub const Error = transport.Error || error{
     Overcurrent,
+    T56WriteInterrupted,
     ProgrammerStatusError,
 };
 
@@ -24,10 +26,13 @@ pub const ChipId = t48.ChipId;
 pub const JedecRow = t48.JedecRow;
 
 pub fn uploadBitstream(trans: transport.Transport, bitstream: []const u8) Error!void {
-    if (bitstream.len > std.math.maxInt(u32)) return transport.Error.Io;
+    if (bitstream.len == 0 or bitstream.len > std.math.maxInt(u32)) return transport.Error.Io;
     var msg = [_]u8{0} ** packet.bitstream_header_len;
     msg[0] = command.write_bitstream;
     endian.storeInt(msg[4..8], bitstream.len, .little);
+    // Header and raw data share EP1. After an ambiguous send, another
+    // command could be interpreted as part of the FPGA payload.
+    errdefer trans.close();
     try trans.send(&msg);
     try trans.send(bitstream);
 }
@@ -55,7 +60,7 @@ pub fn endTransaction(trans: transport.Transport) Error!void {
 }
 
 pub fn readBlock(trans: transport.Transport, kind: model.MemoryKind, address: u32, out: []u8) Error!void {
-    if (out.len > packet.t56_read_payload_max or !validAddressRange(address, out.len)) return transport.Error.Io;
+    if (out.len == 0 or out.len > packet.t56_read_payload_max or !validAddressRange(address, out.len)) return transport.Error.Io;
 
     var msg = [_]u8{0} ** packet.begin_len;
     msg[0] = readCommand(kind);
@@ -77,11 +82,14 @@ pub fn writeBlock(trans: transport.Transport, device: Device, kind: model.Memory
     msg[0] = writeCommand(kind);
     endian.storeInt(msg[2..4], data.len, .little);
     endian.storeInt(msg[4..8], address, .little);
-    try trans.send(&msg);
+    // Both transfers use EP1. On failure it is unsafe to issue END because
+    // the programmer may still expect raw page data.
+    errdefer trans.close();
+    trans.send(&msg) catch return Error.T56WriteInterrupted;
 
     var buffer = [_]u8{0} ** packet.t56_padded_write_payload_max;
     @memcpy(buffer[0..data.len], data);
-    try trans.send(buffer[0..device.write_buffer_size]);
+    trans.send(buffer[0..device.write_buffer_size]) catch return Error.T56WriteInterrupted;
 }
 
 pub fn readFuses(trans: transport.Transport, device: Device, kind: FuseKind, items_count: u8, out: []u8) Error!void {
@@ -98,14 +106,7 @@ pub fn readFuses(trans: transport.Transport, device: Device, kind: FuseKind, ite
 }
 
 pub fn writeFuses(trans: transport.Transport, device: Device, kind: FuseKind, items_count: u8, data: []const u8) Error!void {
-    var msg = [_]u8{0} ** packet.fuse_len;
-    if (data.len > msg.len - packet.short_command_len) return transport.Error.Io;
-    msg[0] = writeFuseCommand(kind);
-    msg[1] = device.protocol_id;
-    msg[2] = items_count;
-    endian.storeInt(msg[4..8], device.code_memory_size -| 0x38, .little);
-    @memcpy(msg[8 .. 8 + data.len], data);
-    try trans.send(&msg);
+    return t48.writeFuses(trans, device, kind, items_count, data);
 }
 
 pub fn getChipId(trans: transport.Transport, chip_id_bytes_count: u8) Error!ChipId {
@@ -125,8 +126,30 @@ pub fn getChipId(trans: transport.Transport, chip_id_bytes_count: u8) Error!Chip
     return .{ .id_type = id_type, .value = value };
 }
 
-pub fn spiAutodetect(trans: transport.Transport, package_pins: u8) t48.Error!u32 {
-    return t48.spiAutodetect(trans, package_pins);
+/// Legacy callers cannot supply the package-specific FPGA algorithm.
+pub fn spiAutodetect(trans: transport.Transport, package_pins: u8) SpiAutodetectError!u32 {
+    return spiAutodetectWithAlgorithm(trans, package_pins, null);
+}
+
+pub const SpiAutodetectError = Error || error{ AlgorithmUnavailable, InvalidAlgorithm };
+
+/// Probe an 8- or 16-pin SPI device using the corresponding decoded, padded
+/// Xgpro V12.90 bitstream. Validate it before sending the first USB packet.
+pub fn spiAutodetectWithAlgorithm(trans: transport.Transport, package_pins: u8, bitstream: ?[]const u8) SpiAutodetectError!u32 {
+    const spi = @import("spi_autodetect.zig");
+    const package_type = try spi.packageType(package_pins);
+    const bytes = bitstream orelse return error.AlgorithmUnavailable;
+    const required_size: usize = if (package_type == .dip8) 50176 else 49152;
+    if (bytes.len != required_size) return error.InvalidAlgorithm;
+    const expected: []const u8 = if (package_type == .dip8) // SPI25F11 / SPI25F21
+        "840e62f567775d87d4174bff548e79c4d2caaf0191aeecb0325aff22f0f967b4"
+    else
+        "2b6c1c5c1d00b632b24a9b1a9f27270b466a0a8e3ce410cf09ee74169ca29069";
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(bytes, &digest, .{});
+    if (!std.mem.eql(u8, &std.fmt.bytesToHex(digest, .lower), expected)) return error.InvalidAlgorithm;
+    try uploadBitstream(trans, bytes);
+    return spi.probe(trans, package_type, packet.t56_autodetect_response_len);
 }
 
 pub fn erase(trans: transport.Transport, num_fuses: u8, pld: u8) Error!void {
@@ -200,7 +223,7 @@ fn checkResponseValidation(validation: capabilities.ResponseValidation) Error!vo
 }
 
 pub fn testLogicVector(trans: transport.Transport, vcc_index: u8, pull_down: bool, pin_count: u16, vector_index: u32, states: []const logic.State, out: []u8) t48.Error!void {
-    return t48.testLogicVector(trans, vcc_index, pull_down, pin_count, vector_index, states, out);
+    return logic_vector.transfer(trans, vcc_index, pull_down, pin_count, vector_index, states, out);
 }
 
 fn readCommand(kind: model.MemoryKind) u8 {
@@ -227,20 +250,31 @@ fn readFuseCommand(kind: FuseKind) u8 {
     };
 }
 
-fn writeFuseCommand(kind: FuseKind) u8 {
-    return switch (kind) {
-        .user => command.write_user,
-        .config => command.write_config,
-        .lock => command.write_lock,
-    };
-}
-
 fn rowByteCount(size_bits: u8) usize {
     return (@as(usize, size_bits) + 7) / 8;
 }
 
 fn validAddressRange(address: u32, len: usize) bool {
     return @as(u64, address) + len <= @as(u64, std.math.maxInt(u32)) + 1;
+}
+
+test "T56 rejects an empty bitstream before sending the upload command" {
+    var fake = transport.FakeTransport.init(std.testing.allocator, &.{});
+    defer fake.deinit();
+
+    try std.testing.expectError(transport.Error.Io, uploadBitstream(fake.transport(), &.{}));
+    try std.testing.expectEqual(@as(usize, 0), fake.send_calls);
+}
+
+test "incomplete T56 bitstream transfer quarantines the transport" {
+    for ([_]usize{ 1, 2 }) |failed_send| {
+        var fake = transport.FakeTransport.init(std.testing.allocator, &.{});
+        defer fake.deinit();
+        fake.short_send_call = failed_send;
+        try std.testing.expectError(transport.Error.Io, uploadBitstream(fake.transport(), &.{ 1, 2, 3, 4 }));
+        try std.testing.expectEqual(@as(usize, 1), fake.close_count);
+        try std.testing.expectEqual(failed_send, fake.send_calls);
+    }
 }
 
 test "upload T56 bitstream packet" {
@@ -546,4 +580,46 @@ test "read and write T56 JEDEC rows" {
     try std.testing.expectEqual(@as(u8, 8), fake.sent.items[12]);
     try std.testing.expectEqual(@as(u8, 4), fake.sent.items[13]);
     try std.testing.expectEqualSlices(u8, &.{ 0xab, 0xcd }, fake.sent.items[16..18]);
+}
+
+test "T56 empty read is rejected before sending a command" {
+    var fake = transport.FakeTransport.init(std.testing.allocator, &.{});
+    defer fake.deinit();
+
+    try std.testing.expectError(transport.Error.Io, readBlock(fake.transport(), .code, 0, &.{}));
+    try std.testing.expectEqual(@as(usize, 0), fake.send_calls);
+}
+
+test "SPI autodetect rejects an incorrect FPGA payload before USB" {
+    var fake = transport.FakeTransport.init(std.testing.allocator, &.{});
+    defer fake.deinit();
+
+    const wrong_bytes = [_]u8{0} ** 50176;
+    try std.testing.expectError(error.InvalidAlgorithm, spiAutodetectWithAlgorithm(fake.transport(), 8, &wrong_bytes));
+    try std.testing.expectError(error.InvalidAlgorithm, spiAutodetectWithAlgorithm(fake.transport(), 16, &wrong_bytes));
+    try std.testing.expectError(transport.Error.Io, spiAutodetectWithAlgorithm(fake.transport(), 14, &wrong_bytes));
+    try std.testing.expectEqual(@as(usize, 0), fake.send_calls);
+}
+
+test "logic vector preflight keeps the T56 48-pin layout" {
+    const states = [_]logic.State{.x} ** 48;
+    var out: [states.len]u8 = undefined;
+    var fake = transport.FakeTransport.init(std.testing.allocator, &([_]u8{0} ** packet.logic_vector_len));
+    defer fake.deinit();
+    try testLogicVector(fake.transport(), 3, false, 48, 0, &states, &out);
+    try std.testing.expectEqualSlices(u8, &.{ command.logic_ic_test_vector, 3, 48, 0 }, fake.sent.items[0..4]);
+    try std.testing.expectError(transport.Error.Io, testLogicVector(fake.transport(), 0x80, false, 48, 0, &states, &out));
+    try std.testing.expectEqual(@as(usize, 1), fake.send_calls);
+}
+
+test "T56 write frame failure closes the transport" {
+    const device = @import("../catalog/catalog.zig").devices[0].descriptor(.t56);
+    for ([_]usize{ 1, 2 }) |failed_send| {
+        var fake = transport.FakeTransport.init(std.testing.allocator, &.{});
+        defer fake.deinit();
+        fake.short_send_call = failed_send;
+        try std.testing.expectError(Error.T56WriteInterrupted, writeBlock(fake.transport(), device, .code, 0, &.{0xa5}));
+        try std.testing.expectEqual(@as(usize, 1), fake.close_count);
+        try std.testing.expectEqual(failed_send, fake.send_calls);
+    }
 }

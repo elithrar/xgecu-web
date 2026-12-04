@@ -1,4 +1,5 @@
-import { XgecuWebUSBError, xgecuErrorCodeFromAbi } from "./errors";
+import { waitForCallback } from "./cancellation";
+import { type XgecuErrorCode, XgecuWebUSBError, xgecuErrorCodeFromAbi } from "./errors";
 import type { DeviceDetail, DeviceListQuery, DeviceSummary, MemoryKind, ProgrammerKind, RomProgressEvent, RomProgressHandler, RomOperationPhase } from "./types";
 
 export interface WasmExports {
@@ -9,6 +10,7 @@ export interface WasmExports {
   mp_result_len(): number;
   mp_last_error_ptr(): number;
   mp_last_error_len(): number;
+  mp_last_error_code?(): number;
   mp_device_list(queryPtr: number, queryLen: number, programmer: number, limit: number): number;
   mp_device_detail(devicePtr: number, deviceLen: number, programmer: number): number;
   mp_programmer_from_system_info(dataPtr: number, dataLen: number): number;
@@ -125,8 +127,9 @@ export class WasmBridge {
     if (!(data instanceof Uint8Array)) {
       throw new XgecuWebUSBError("Programmer system info must be a Uint8Array.", "InvalidInput");
     }
-    return this.withBytes(data, (dataPtr) => {
-      const programmer = this.exports.mp_programmer_from_system_info(dataPtr, data.byteLength);
+    const response = this.stableInput(data);
+    return this.withBytes(response, (dataPtr) => {
+      const programmer = this.exports.mp_programmer_from_system_info(dataPtr, response.byteLength);
       switch (programmer) {
         case 1:
           return "t48";
@@ -171,9 +174,11 @@ export class WasmBridge {
     requireBoolean(options.skipIdCheck, "skipIdCheck");
     requireBoolean(options.continueOnIdMismatch, "continueOnIdMismatch");
     const deviceBytes = textEncoder.encode(options.device);
+    const t56Algorithm = this.stableInput(options.t56Algorithm);
+    const t76Algorithm = this.stableInput(options.t76Algorithm);
     return this.withBytes(deviceBytes, (devicePtr) =>
-      this.withBytes(options.t56Algorithm ?? new Uint8Array(), (t56AlgorithmPtr) =>
-        this.withBytes(options.t76Algorithm ?? new Uint8Array(), (t76AlgorithmPtr) => {
+      this.withBytes(t56Algorithm, (t56AlgorithmPtr) =>
+        this.withBytes(t76Algorithm, (t76AlgorithmPtr) => {
           const handle = this.exports.mp_start_read_rom(
             programmer,
             devicePtr,
@@ -182,11 +187,11 @@ export class WasmBridge {
             options.skipIdCheck ? 1 : 0,
             options.continueOnIdMismatch ? 1 : 0,
             t56AlgorithmPtr,
-            options.t56Algorithm?.byteLength ?? 0,
+            t56Algorithm.byteLength,
             t76AlgorithmPtr,
-            options.t76Algorithm?.byteLength ?? 0
+            t76Algorithm.byteLength
           );
-          if (handle === 0) throw new XgecuWebUSBError(this.lastError() || "Failed to start readROM operation.");
+          if (handle === 0) throw this.startError("Failed to start readROM operation.");
           return this.registerOperation(handle);
         })
       )
@@ -199,7 +204,7 @@ export class WasmBridge {
     return this.withBytes(deviceBytes, (devicePtr) => {
       const handle = this.exports.mp_start_pin_check(programmer, devicePtr, deviceBytes.byteLength);
       if (handle === 0) {
-        throw new XgecuWebUSBError(this.lastError() || "Failed to start pin-contact check.", "PinCheckUnavailable");
+        throw this.startError("Failed to start pin-contact check.", "PinCheckUnavailable");
       }
       return this.registerOperation(handle);
     });
@@ -234,18 +239,21 @@ export class WasmBridge {
     ] as const) requireBoolean(value, name);
     requireByte(options.eraseNumFuses, "eraseNumFuses");
     requireByte(options.erasePld, "erasePld");
+    const data = this.stableInput(options.data);
     const deviceBytes = textEncoder.encode(options.device);
+    const t56Algorithm = this.stableInput(options.t56Algorithm);
+    const t76Algorithm = this.stableInput(options.t76Algorithm);
     return this.withBytes(deviceBytes, (devicePtr) =>
-      this.withBytes(options.data, (dataPtr) =>
-        this.withBytes(options.t56Algorithm ?? new Uint8Array(), (t56AlgorithmPtr) =>
-          this.withBytes(options.t76Algorithm ?? new Uint8Array(), (t76AlgorithmPtr) => {
+      this.withBytes(data, (dataPtr) =>
+        this.withBytes(t56Algorithm, (t56AlgorithmPtr) =>
+          this.withBytes(t76Algorithm, (t76AlgorithmPtr) => {
             const handle = this.exports.mp_start_write_rom(
               programmer,
               devicePtr,
               deviceBytes.byteLength,
               memory,
               dataPtr,
-              options.data.byteLength,
+              data.byteLength,
               options.erase ? 1 : 0,
               options.eraseNumFuses,
               options.erasePld,
@@ -255,11 +263,11 @@ export class WasmBridge {
               options.unprotectBefore ? 1 : 0,
               options.protectAfter ? 1 : 0,
               t56AlgorithmPtr,
-              options.t56Algorithm?.byteLength ?? 0,
+              t56Algorithm.byteLength,
               t76AlgorithmPtr,
-              options.t76Algorithm?.byteLength ?? 0
+              t76Algorithm.byteLength
             );
-            if (handle === 0) throw new XgecuWebUSBError(this.lastError() || "Failed to start writeROM operation.");
+            if (handle === 0) throw this.startError("Failed to start writeROM operation.");
             return this.registerOperation(handle);
           })
         )
@@ -293,12 +301,13 @@ export class WasmBridge {
         lastProgress.total === progress.total
       ) return;
       lastProgress = progress;
-      await options.onProgress(progress);
+      const callback = options.onProgress(progress);
+      if (callback) await waitForCallback(callback, options.signal);
     };
 
     try {
       for (;;) {
-        if (options.signal?.aborted) {
+        if (options.signal?.aborted && phaseFromAbi(this.exports.mp_operation_phase(handle)) !== "done") {
           throw new XgecuWebUSBError("Operation aborted.", "OperationAborted");
         }
         const kind = this.exports.mp_operation_next(handle);
@@ -333,7 +342,7 @@ export class WasmBridge {
             this.exports.mp_operation_complete(handle, 1, 0, 0);
             throw error;
           }
-          const bytes = result instanceof Uint8Array ? result : new Uint8Array();
+          const bytes = this.stableInput(result instanceof Uint8Array ? result : undefined);
           let rc = 0;
           this.withBytes(bytes, (ptr) => {
             rc = this.exports.mp_operation_complete(handle, 0, ptr, bytes.byteLength);
@@ -347,8 +356,8 @@ export class WasmBridge {
         throw this.operationError(handle);
       }
     } catch (error) {
-      this.exports.mp_operation_abort(handle);
-      if (!(await this.drainCleanupBestEffort(handle, performTransfer))) {
+      const abortStatus = this.exports.mp_operation_abort(handle);
+      if (abortStatus !== 0 || !(await this.drainCleanupBestEffort(handle, performTransfer))) {
         try {
           options.onCleanupFailure?.();
         } catch {
@@ -371,12 +380,17 @@ export class WasmBridge {
     return new Uint8Array(this.exports.memory.buffer, ptr, len);
   }
 
+  // A Wasm allocation may grow linear memory and detach every view into the old buffer.
+  private stableInput(bytes: Uint8Array = new Uint8Array()): Uint8Array {
+    return bytes.buffer === this.exports.memory.buffer ? new Uint8Array(bytes) : bytes;
+  }
+
   private withBytes<T>(bytes: Uint8Array, callback: (ptr: number) => T): T {
     if (bytes.byteLength === 0) return callback(0);
     const ptr = this.exports.mp_alloc(bytes.byteLength);
     if (ptr === 0) throw new XgecuWebUSBError("Wasm allocation failed.");
-    this.memoryBytes(ptr, bytes.byteLength).set(bytes);
     try {
+      this.memoryBytes(ptr, bytes.byteLength).set(bytes);
       return callback(ptr);
     } finally {
       this.exports.mp_free(ptr, bytes.byteLength);
@@ -389,6 +403,11 @@ export class WasmBridge {
 
   private operationResultBytes(handle: number): Uint8Array {
     return this.memoryBytes(this.exports.mp_operation_result_ptr(handle), this.exports.mp_operation_result_len(handle));
+  }
+
+  private startError(message: string, fallbackCode: XgecuErrorCode = "Unknown"): XgecuWebUSBError {
+    const abiCode = this.exports.mp_last_error_code?.();
+    return new XgecuWebUSBError(this.lastError() || message, abiCode === undefined ? fallbackCode : xgecuErrorCodeFromAbi(abiCode));
   }
 
   private lastError(): string {
@@ -455,7 +474,7 @@ export class WasmBridge {
         const endpoint = this.exports.mp_transfer_endpoint(handle);
         const length = this.exports.mp_transfer_len(handle);
         const result = await performTransfer({ direction: "in", endpoint, length });
-        const bytes = result instanceof Uint8Array ? result : new Uint8Array();
+        const bytes = this.stableInput(result instanceof Uint8Array ? result : undefined);
         this.withBytes(bytes, (ptr) => {
           this.exports.mp_operation_complete(handle, 0, ptr, bytes.byteLength);
         });

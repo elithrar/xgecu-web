@@ -164,6 +164,9 @@ function validateDevice(device, index) {
     throw new Error(`${label}.writeBufferSize exceeds the T56 padded payload limit`);
   }
   const flags = parseNumber(device.flagsRaw, `${label}.flagsRaw`);
+  if ((chipId !== 0) !== ((flags & 0x20) !== 0)) {
+    throw new Error(`${label}.chipId must match flagsRaw chip-ID support`);
+  }
   if (device.canErase !== ((flags & 0x10) !== 0)) {
     throw new Error(`${label}.canErase must match flagsRaw erase support`);
   }
@@ -203,7 +206,9 @@ function validatePinCheck(pinCheck, device, label) {
     requiredArray(pinCheck, key, `${label}.pinCheck`);
     if (new Set(pinCheck[key]).size !== pinCheck[key].length) throw new Error(`${label}.pinCheck.${key} contains duplicates`);
     for (const [index, pin] of pinCheck[key].entries()) {
-      numberInRange(pin, `${label}.pinCheck.${key}[${index}]`, 40, 1);
+      if (!Number.isInteger(pin) || pin < 1 || pin > 40) {
+        throw new Error(`${label}.pinCheck.${key}[${index}] must be an integer from 1 to 40`);
+      }
       if (pin > half && pin <= 40 - half) throw new Error(`${label}.pinCheck.${key}[${index}] is outside the package ZIF positions`);
     }
   }

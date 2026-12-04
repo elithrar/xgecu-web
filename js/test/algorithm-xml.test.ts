@@ -21,6 +21,38 @@ describe("createAlgorithmXmlProvider", () => {
     await expect(provider(requirement)).resolves.toEqual(expected);
   });
 
+  it("checks the requested size even after caching a T56 payload", async () => {
+    const requirement: AlgorithmRequirement = {
+      programmer: "t56",
+      name: "ROM28P41",
+      size: 512,
+      sha256: "bce29b174f85ffce5afb425e8eafd7519139ea6acb3f4581620ebbe127260b22"
+    };
+    const provider = createAlgorithmXmlProvider(xmlWith(
+      "algorithms_T56", requirement.name, "H4sIAAAAAAAAE2NgYGAwYjnsycjEzAIAj8SVHQwAAAA="
+    ));
+
+    expect(await provider(requirement)).toHaveLength(512);
+    await expect(provider({ ...requirement, size: 1024 })).rejects.toMatchObject({ code: "InvalidAlgorithm" });
+  });
+
+  it("validates the requirement captured when a T56 decode starts", async () => {
+    const requirement: AlgorithmRequirement = {
+      programmer: "t56",
+      name: "ROM28P41",
+      size: 512,
+      sha256: "00".repeat(32)
+    };
+    const provider = createAlgorithmXmlProvider(xmlWith(
+      "algorithms_T56", requirement.name, "H4sIAAAAAAAAE2NgYGAwYjnsycjEzAIAj8SVHQwAAAA="
+    ));
+
+    const pending = provider(requirement);
+    requirement.sha256 = "bce29b174f85ffce5afb425e8eafd7519139ea6acb3f4581620ebbe127260b22";
+    await expect(pending).rejects.toMatchObject({ code: "InvalidAlgorithm" });
+    expect(await provider(requirement)).toHaveLength(512);
+  });
+
   it("expands a T76 payload with an odd trailing zero", async () => {
     const expected = new Uint8Array([0x34, 0x12, 0, 0, 0, 0, 0]);
     const requirement: AlgorithmRequirement = {

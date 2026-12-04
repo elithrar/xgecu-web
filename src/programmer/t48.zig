@@ -3,6 +3,7 @@
 const std = @import("std");
 const endian = @import("../core/endian.zig");
 const logic = @import("../core/logic.zig");
+const logic_vector = @import("logic_vector.zig");
 const model = @import("../core/model.zig");
 const capabilities = @import("capabilities.zig");
 const protocol_bytes = @import("protocol_bytes.zig");
@@ -66,6 +67,10 @@ pub const Status = capabilities.Status;
 pub const ChipId = struct {
     id_type: u8,
     value: u32,
+
+    pub fn matches(self: ChipId, expected: u32) bool {
+        return self.id_type >= 1 and self.id_type <= 5 and self.value == expected;
+    }
 };
 
 pub const PinRead = struct {
@@ -136,7 +141,7 @@ pub fn endTransaction(trans: transport.Transport) Error!void {
 }
 
 pub fn readBlock(trans: transport.Transport, kind: model.MemoryKind, address: u32, out: []u8) Error!void {
-    if (out.len > std.math.maxInt(u16) or !validAddressRange(address, out.len)) return transport.Error.Io;
+    if (out.len == 0 or out.len > std.math.maxInt(u16) or !validAddressRange(address, out.len)) return transport.Error.Io;
 
     var msg = [_]u8{0} ** packet.short_command_len;
     msg[0] = readCommand(kind);
@@ -145,7 +150,7 @@ pub fn readBlock(trans: transport.Transport, kind: model.MemoryKind, address: u3
     try trans.send(&msg);
     if (out.len < packet.t48_min_read_payload_len) {
         var frame: [packet.t48_min_read_payload_len]u8 = undefined;
-        try trans.readPayload(&frame, 0);
+        try trans.readPayloadAtLeast(&frame, 0, out.len);
         @memcpy(out, frame[0..out.len]);
     } else {
         try trans.readPayload(out, 0);
@@ -170,6 +175,7 @@ pub fn writeBlock(allocator: std.mem.Allocator, trans: transport.Transport, devi
 
 pub fn checkPinContacts(trans: transport.Transport, gnd_pins: []const u8) Error!PinRead {
     if (gnd_pins.len == 0) return transport.Error.Io;
+    for (gnd_pins) |pin| try validateZifPin(pin);
 
     try resetPinDrivers(trans);
     var reset_needed = true;
@@ -195,8 +201,12 @@ pub fn writeSetInputPulldownsPacket(out: *[packet.pin_driver_len]u8) void {
     out[0] = command.set_pulldowns;
 }
 
-pub fn writeSetPinOutputPacket(out: *[packet.short_command_len]u8, pin: u8, high: bool) Error!void {
+fn validateZifPin(pin: u8) Error!void {
     if (pin == 0 or pin > packet.main_zif_pin_count) return transport.Error.Io;
+}
+
+pub fn writeSetPinOutputPacket(out: *[packet.short_command_len]u8, pin: u8, high: bool) Error!void {
+    try validateZifPin(pin);
     @memset(out, 0);
     out[0] = command.set_pin_output;
     out[1] = @intFromBool(high);
@@ -256,9 +266,18 @@ pub fn readFuses(trans: transport.Transport, device: Device, kind: FuseKind, ite
     @memcpy(out, msg[8 .. 8 + out.len]);
 }
 
-pub fn writeFuses(trans: transport.Transport, device: Device, kind: FuseKind, items_count: u8, data: []const u8) Error!void {
+pub fn writeFuses(trans: transport.Transport, device: Device, kind: FuseKind, items_count: u8, data: []const u8) transport.Error!void {
     var msg = [_]u8{0} ** packet.fuse_len;
-    if (data.len > msg.len - packet.short_command_len) return transport.Error.Io;
+    if (items_count == 0 or data.len == 0 or data.len > msg.len - packet.short_command_len) return transport.Error.Io;
+    // For config fuses byte 2 is the number of words. For user and lock
+    // fuses it is the number of bytes per word. Both use 1- or 2-byte words.
+    const flags = model.decodeFlags(device.flags_raw, device.voltages_raw, device.chip_info, device.protocol_id);
+    if (kind == .config) {
+        if (data.len != @as(usize, items_count) * flags.word_size) return transport.Error.Io;
+    } else {
+        const item_size: u8 = if (kind == .lock) flags.word_size else if (flags.data_org != 0) 2 else 1;
+        if (items_count != item_size or data.len % item_size != 0) return transport.Error.Io;
+    }
     msg[0] = writeFuseCommand(kind);
     msg[1] = device.protocol_id;
     msg[2] = items_count;
@@ -311,13 +330,8 @@ pub fn getChipId(trans: transport.Transport, chip_id_bytes_count: u8) Error!Chip
 }
 
 pub fn spiAutodetect(trans: transport.Transport, package_pins: u8) Error!u32 {
-    var msg = [_]u8{0} ** packet.begin_len;
-    msg[0] = command.autodetect;
-    msg[8] = if (package_pins == 16) 1 else 0;
-    try trans.send(msg[0..10]);
-    const received = try trans.recv(msg[0..packet.chip_id_len]);
-    if (received < 5) return transport.Error.Io;
-    return @intCast(endian.loadInt(msg[2..5], .big));
+    const spi = @import("spi_autodetect.zig");
+    return spi.probe(trans, try spi.packageType(package_pins), packet.chip_id_len);
 }
 
 pub fn erase(trans: transport.Transport, num_fuses: u8, pld: u8) Error!void {
@@ -362,20 +376,8 @@ fn checkResponseValidation(validation: capabilities.ResponseValidation) Error!vo
 }
 
 pub fn testLogicVector(trans: transport.Transport, vcc_index: u8, pull_down: bool, pin_count: u16, vector_index: u32, states: []const logic.State, out: []u8) Error!void {
-    const pin_len: usize = pin_count;
-    if (states.len < pin_len or out.len < pin_len or pin_count > 48) return Error.ShortVector;
-    var msg = [_]u8{0xff} ** packet.logic_vector_len;
-    msg[0] = command.logic_ic_test_vector;
-    msg[1] = vcc_index;
-    if (pull_down) msg[1] |= 0x80;
-    endian.storeInt(msg[2..4], pin_count, .little);
-    endian.storeInt(msg[4..8], vector_index, .little);
-    try logic.packNibbles(msg[8..], states[0..pin_len]);
-    try trans.send(&msg);
-    const received = try trans.recv(&msg);
-    if (received < 8 + (pin_len + 1) / 2) return transport.Error.Io;
-    if (msg[1] != 0) return Error.Overcurrent;
-    try logic.unpackNibbles(out, msg[8..], pin_len);
+    if (pin_count < 2 or pin_count % 2 != 0 or pin_count > packet.main_zif_pin_count) return Error.ShortVector;
+    return logic_vector.transfer(trans, vcc_index, pull_down, pin_count, vector_index, states, out);
 }
 
 fn readCommand(kind: model.MemoryKind) u8 {
@@ -536,6 +538,15 @@ test "read and write block use T48 commands and payload API" {
     try std.testing.expectEqual(@as(u8, command.write_data), fake.sent.items[8]);
 }
 
+test "T48 padded read still requires all logical bytes" {
+    var fake = transport.FakeTransport.init(std.testing.allocator, &.{});
+    defer fake.deinit();
+    fake.payload_response = &.{ 0x12, 0x34, 0x56 };
+    var out = [_]u8{0xff} ** 4;
+    try std.testing.expectError(transport.Error.Io, readBlock(fake.transport(), .code, 0, &out));
+    try std.testing.expectEqualSlices(u8, &.{ 0xff, 0xff, 0xff, 0xff }, &out);
+}
+
 test "T48 blocks reject address ranges that cross 32-bit memory" {
     var fake = transport.FakeTransport.init(std.testing.allocator, &.{});
     defer fake.deinit();
@@ -566,6 +577,16 @@ test "T48 write rejects blocks larger than the catalog write buffer" {
 
     try std.testing.expectError(transport.Error.Io, writeBlock(std.testing.allocator, fake.transport(), device, .code, 0, &.{ 1, 2, 3 }));
     try std.testing.expectEqual(@as(usize, 0), fake.sent.items.len);
+}
+
+test "T48 rejects an invalid ground pin list before changing pin drivers" {
+    for ([_]u8{ 0, packet.main_zif_pin_count + 1 }) |invalid_pin| {
+        var fake = transport.FakeTransport.init(std.testing.allocator, &.{});
+        defer fake.deinit();
+
+        try std.testing.expectError(transport.Error.Io, checkPinContacts(fake.transport(), &.{ 14, invalid_pin }));
+        try std.testing.expectEqual(@as(usize, 0), fake.sent.items.len);
+    }
 }
 
 test "T48 pin contact check uses pulldowns and always resets drivers" {
@@ -707,6 +728,59 @@ test "read fuses rejects oversized output before sending" {
     try std.testing.expectEqual(@as(usize, 0), fake.sent.items.len);
 }
 
+test "T48 and T56 reject incomplete fuse writes before sending" {
+    const t56 = @import("t56.zig");
+    var fake = transport.FakeTransport.init(std.testing.allocator, &.{});
+    defer fake.deinit();
+
+    inline for (.{ writeFuses, t56.writeFuses }) |write| {
+        const device = testDevice();
+        try std.testing.expectError(transport.Error.Io, write(fake.transport(), device, .config, 2, &.{0xa5}));
+        try std.testing.expectError(transport.Error.Io, write(fake.transport(), device, .config, 2, &.{ 1, 2, 3 }));
+        try std.testing.expectError(transport.Error.Io, write(fake.transport(), device, .config, 1, &.{ 1, 2, 3 }));
+        try std.testing.expectError(transport.Error.Io, write(fake.transport(), device, .lock, 2, &.{0x11}));
+        try std.testing.expectError(transport.Error.Io, write(fake.transport(), device, .user, 3, &.{ 1, 2, 3 }));
+        try std.testing.expectError(transport.Error.Io, write(fake.transport(), device, .user, 1, &.{}));
+        try std.testing.expectError(transport.Error.Io, write(fake.transport(), device, .config, 0, &.{0x11}));
+        try std.testing.expectError(transport.Error.Io, write(fake.transport(), device, .lock, 0, &.{}));
+    }
+    try std.testing.expectEqual(@as(usize, 0), fake.send_calls);
+
+    const data = [_]u8{ 0x12, 0x34, 0xab, 0xcd };
+    inline for (.{ writeFuses, t56.writeFuses }) |write| {
+        inline for (.{ FuseKind.config, FuseKind.lock, FuseKind.user }) |kind| {
+            var wide_device = testDevice();
+            wide_device.flags_raw = 0x2000;
+            try write(fake.transport(), wide_device, kind, 2, &data);
+            const frame = fake.sent.items[fake.sent.items.len - packet.fuse_len ..];
+            try std.testing.expectEqual(@as(u8, 2), frame[2]);
+            try std.testing.expectEqualSlices(u8, &data, frame[8..12]);
+        }
+    }
+}
+
+test "fuse writes use the target word size when validating the payload" {
+    const t56 = @import("t56.zig");
+    var fake = transport.FakeTransport.init(std.testing.allocator, &.{});
+    defer fake.deinit();
+
+    inline for (.{ writeFuses, t56.writeFuses }) |write| {
+        var device = testDevice();
+        device.flags_raw = 0x2000; // 16-bit data bus
+        try std.testing.expectError(transport.Error.Io, write(fake.transport(), device, .config, 2, &.{ 0x12, 0x34 }));
+        try std.testing.expectError(transport.Error.Io, write(fake.transport(), device, .lock, 1, &.{0x5a}));
+        try std.testing.expectError(transport.Error.Io, write(fake.transport(), device, .user, 1, &.{0x7a}));
+    }
+    try std.testing.expectEqual(@as(usize, 0), fake.send_calls);
+
+    var pic18 = testDevice();
+    pic18.chip_info = 0x82;
+    try writeFuses(fake.transport(), pic18, .config, 1, &.{ 0x55, 0x66 });
+    try t56.writeFuses(fake.transport(), pic18, .lock, 2, &.{ 0x77, 0x88 });
+    try t56.writeFuses(fake.transport(), pic18, .user, 1, &.{0x99});
+    try std.testing.expectEqual(@as(usize, 3), fake.send_calls);
+}
+
 test "write fuses sends T48 fuse packet with firmware offset" {
     var response = [_]u8{0} ** 1;
     var fake = transport.FakeTransport.init(std.testing.allocator, &response);
@@ -726,7 +800,7 @@ test "write fuses sends T48 fuse packet with firmware offset" {
         .package_details_raw = 0,
         .read_buffer_size = 0,
         .write_buffer_size = 0,
-        .flags_raw = 0,
+        .flags_raw = 0x2000,
     }, .lock, 2, &.{ 0x12, 0x34 });
 
     try std.testing.expectEqual(@as(usize, 64), fake.sent.items.len);
@@ -868,4 +942,42 @@ fn testDevice() Device {
         .write_buffer_size = 0,
         .flags_raw = 0,
     };
+}
+
+test "T48 empty read is rejected before sending a command" {
+    var fake = transport.FakeTransport.init(std.testing.allocator, &.{});
+    defer fake.deinit();
+    const frame = [_]u8{0} ** packet.t48_min_read_payload_len;
+    fake.payload_response = &frame;
+
+    try std.testing.expectError(transport.Error.Io, readBlock(fake.transport(), .code, 0, &.{}));
+    try std.testing.expectEqual(@as(usize, 0), fake.send_calls);
+}
+
+test "logic vector rejects unsupported voltage indices before sending a command" {
+    const states = [_]logic.State{ .zero, .high, .ground, .vcc };
+    var out: [states.len]u8 = undefined;
+    var fake = transport.FakeTransport.init(std.testing.allocator, &([_]u8{0} ** packet.logic_vector_len));
+    defer fake.deinit();
+
+    for ([_]u8{ 4, 0x80 }) |index| {
+        try std.testing.expectError(error.Io, testLogicVector(fake.transport(), index, false, states.len, 0, &states, &out));
+    }
+    try std.testing.expectEqual(@as(usize, 0), fake.send_calls);
+    try testLogicVector(fake.transport(), 3, true, states.len, 0, &states, &out);
+    try std.testing.expectEqual(@as(u8, 0x83), fake.sent.items[1]);
+}
+
+test "logic vector preflight rejects incompatible T48 package sizes" {
+    const states = [_]logic.State{.x} ** 48;
+    var out: [states.len]u8 = undefined;
+    var fake = transport.FakeTransport.init(std.testing.allocator, &([_]u8{0} ** packet.logic_vector_len));
+    defer fake.deinit();
+
+    for ([_]u16{ 42, 48, 39, 1, 0 }) |pins| {
+        try std.testing.expectError(Error.ShortVector, testLogicVector(fake.transport(), 1, false, pins, 0, &states, &out));
+        try std.testing.expectEqual(@as(usize, 0), fake.send_calls);
+    }
+    try testLogicVector(fake.transport(), 3, true, 40, 0, &states, &out);
+    try std.testing.expectEqual(@as(u8, 40), fake.sent.items[2]);
 }

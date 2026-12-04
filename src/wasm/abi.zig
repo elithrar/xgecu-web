@@ -128,12 +128,14 @@ const Operation = struct {
     verify: bool = false,
     data: []u8 = &.{},
     verify_data: []u8 = &.{},
+    block_nonblank: bool = false,
     payload: []u8 = &.{},
     t56_algorithm: []u8 = &.{},
     t76_algorithm: []u8 = &.{},
     algorithm_offset: usize = 0,
     after_t76_upload: State = .send_begin,
     t76_frame: [packet.t76_bitstream_packet_len]u8 = [_]u8{0} ** packet.t76_bitstream_packet_len,
+    t56_payload_pending: bool = false,
     t76_fpga_dirty: bool = false,
     t76_unprotected: bool = false,
     offset: usize = 0,
@@ -165,6 +167,7 @@ const Operation = struct {
 };
 
 var last_result: []u8 = &.{};
+var last_error_code: u32 = 0;
 var last_error: []u8 = &.{};
 
 fn allocator() std.mem.Allocator {
@@ -195,6 +198,10 @@ export fn mp_result_len() u32 {
 
 export fn mp_last_error_ptr() u32 {
     return if (last_error.len == 0) 0 else @intCast(@intFromPtr(last_error.ptr));
+}
+
+export fn mp_last_error_code() u32 {
+    return last_error_code;
 }
 
 export fn mp_last_error_len() u32 {
@@ -275,20 +282,20 @@ export fn mp_programmer_from_system_info(data_ptr: u32, data_len: u32) u32 {
 }
 
 export fn mp_start_read_rom(programmer_value: u32, device_ptr: u32, device_len: u32, memory_value: u32, skip_id_check: u32, continue_on_id_mismatch: u32, t56_algorithm_ptr: u32, t56_algorithm_len: u32, t76_algorithm_ptr: u32, t76_algorithm_len: u32) u32 {
-    if (skip_id_check > 1 or continue_on_id_mismatch > 1) return failStart("invalid boolean option");
-    const programmer = programmerFromAbi(programmer_value) catch return failStart("invalid programmer");
-    const memory = memoryFromAbi(memory_value) catch return failStart("invalid memory kind");
+    if (skip_id_check > 1 or continue_on_id_mismatch > 1) return failStart(error.InvalidInput, "invalid boolean option");
+    const programmer = programmerFromAbi(programmer_value) catch return failStart(error.InvalidInput, "invalid programmer");
+    const memory = memoryFromAbi(memory_value) catch return failStart(error.InvalidInput, "invalid memory kind");
     const device_name = sliceConst(device_ptr, device_len);
-    const device = catalog.find(device_name, programmer) catch return failStart("device not found or unsupported by requested programmer");
-    const t56_algorithm = copyOptionalBytes(t56_algorithm_ptr, t56_algorithm_len) catch return failStart("invalid T56 algorithm");
-    const t76_algorithm = copyOptionalBytes(t76_algorithm_ptr, t76_algorithm_len) catch {
+    const device = catalog.find(device_name, programmer) catch return failStart(error.DeviceNotFound, "device not found or unsupported by requested programmer");
+    const t56_algorithm = copyOptionalBytes(t56_algorithm_ptr, t56_algorithm_len) catch |err| return failStart(err, "invalid T56 algorithm");
+    const t76_algorithm = copyOptionalBytes(t76_algorithm_ptr, t76_algorithm_len) catch |err| {
         if (t56_algorithm.len != 0) allocator().free(t56_algorithm);
-        return failStart("invalid T76 algorithm");
+        return failStart(err, "invalid T76 algorithm");
     };
     const op = allocator().create(Operation) catch {
         if (t56_algorithm.len != 0) allocator().free(t56_algorithm);
         if (t76_algorithm.len != 0) allocator().free(t76_algorithm);
-        return failStart("out of memory");
+        return failStart(error.OutOfMemory, "out of memory");
     };
     op.* = .{
         .kind = .read,
@@ -305,14 +312,14 @@ export fn mp_start_read_rom(programmer_value: u32, device_ptr: u32, device_len: 
 }
 
 export fn mp_start_pin_check(programmer_value: u32, device_ptr: u32, device_len: u32) u32 {
-    const programmer = programmerFromAbi(programmer_value) catch return failStart("invalid programmer");
+    const programmer = programmerFromAbi(programmer_value) catch return failStart(error.InvalidInput, "invalid programmer");
     if (capabilities.forProgrammer(programmer)) |value| {
-        if (!value.supports_pin_check) return failStart("PinCheckUnavailable");
+        if (!value.supports_pin_check) return failStart(error.PinCheckUnavailable, "PinCheckUnavailable");
     }
     const device_name = sliceConst(device_ptr, device_len);
-    const device = catalog.find(device_name, programmer) catch return failStart("device not found or unsupported by requested programmer");
-    if (!validPinCheck(device)) return failStart("PinCheckUnavailable");
-    const op = allocator().create(Operation) catch return failStart("out of memory");
+    const device = catalog.find(device_name, programmer) catch return failStart(error.DeviceNotFound, "device not found or unsupported by requested programmer");
+    if (!validPinCheck(device)) return failStart(error.PinCheckUnavailable, "PinCheckUnavailable");
+    const op = allocator().create(Operation) catch return failStart(error.OutOfMemory, "out of memory");
     op.* = .{
         .kind = .pin_check,
         .requested_programmer = programmer,
@@ -324,38 +331,38 @@ export fn mp_start_pin_check(programmer_value: u32, device_ptr: u32, device_len:
 }
 
 export fn mp_start_write_rom(programmer_value: u32, device_ptr: u32, device_len: u32, memory_value: u32, data_ptr: u32, data_len: u32, erase: u32, erase_num_fuses: u32, erase_pld: u32, verify: u32, skip_id_check: u32, continue_on_id_mismatch: u32, unprotect_before: u32, protect_after: u32, t56_algorithm_ptr: u32, t56_algorithm_len: u32, t76_algorithm_ptr: u32, t76_algorithm_len: u32) u32 {
-    if (data_len == 0) return failStart("input data is empty");
-    if (data_ptr == 0) return failStart("invalid data pointer");
-    if (erase > 1 or verify > 1 or skip_id_check > 1 or continue_on_id_mismatch > 1 or unprotect_before > 1 or protect_after > 1) return failStart("invalid boolean option");
-    if (erase_num_fuses > std.math.maxInt(u8) or erase_pld > std.math.maxInt(u8)) return failStart("invalid erase option");
-    const programmer = programmerFromAbi(programmer_value) catch return failStart("invalid programmer");
-    const memory = memoryFromAbi(memory_value) catch return failStart("invalid memory kind");
+    if (data_len == 0) return failStart(error.InputTooLarge, "input data is empty");
+    if (data_ptr == 0) return failStart(error.InvalidInput, "invalid data pointer");
+    if (erase > 1 or verify > 1 or skip_id_check > 1 or continue_on_id_mismatch > 1 or unprotect_before > 1 or protect_after > 1) return failStart(error.InvalidInput, "invalid boolean option");
+    if (erase_num_fuses > std.math.maxInt(u8) or erase_pld > std.math.maxInt(u8)) return failStart(error.InvalidInput, "invalid erase option");
+    const programmer = programmerFromAbi(programmer_value) catch return failStart(error.InvalidInput, "invalid programmer");
+    const memory = memoryFromAbi(memory_value) catch return failStart(error.InvalidInput, "invalid memory kind");
     const device_name = sliceConst(device_ptr, device_len);
-    const device = catalog.find(device_name, programmer) catch return failStart("device not found or unsupported by requested programmer");
+    const device = catalog.find(device_name, programmer) catch return failStart(error.DeviceNotFound, "device not found or unsupported by requested programmer");
     const size = memorySize(device, memory);
-    if (size == 0) return failStart("EmptyMemoryRegion");
-    if (data_len > size) return failStart("InputTooLarge");
-    if (erase != 0 and memory != .code) return failStart("InputTooLarge");
-    if (erase != 0 and data_len != size) return failStart("InputTooLarge");
-    if (erase != 0 and !device.can_erase) return failStart("EraseUnsupported");
+    if (size == 0) return failStart(error.EmptyMemoryRegion, "EmptyMemoryRegion");
+    if (data_len > size) return failStart(error.InputTooLarge, "InputTooLarge");
+    if (erase != 0 and memory != .code) return failStart(error.InvalidInput, "erase requires code memory");
+    if (erase != 0 and data_len != size) return failStart(error.InputTooLarge, "InputTooLarge");
+    if (erase != 0 and !device.can_erase) return failStart(error.InvalidInput, "EraseUnsupported");
     const flags = model.decodeFlags(device.flags_raw, device.voltages_raw, device.chip_info, device.protocol_id);
-    if (unprotect_before != 0 and !flags.off_protect_before) return failStart("ProtectionUnsupported");
-    if (protect_after != 0 and !flags.protect_after) return failStart("ProtectionUnsupported");
-    const data = allocator().dupe(u8, sliceConst(data_ptr, data_len)) catch return failStart("out of memory");
-    const t56_algorithm = copyOptionalBytes(t56_algorithm_ptr, t56_algorithm_len) catch {
+    if (unprotect_before != 0 and !flags.off_protect_before) return failStart(error.ProtectionUnsupported, "ProtectionUnsupported");
+    if (protect_after != 0 and !flags.protect_after) return failStart(error.ProtectionUnsupported, "ProtectionUnsupported");
+    const data = allocator().dupe(u8, sliceConst(data_ptr, data_len)) catch return failStart(error.OutOfMemory, "out of memory");
+    const t56_algorithm = copyOptionalBytes(t56_algorithm_ptr, t56_algorithm_len) catch |err| {
         allocator().free(data);
-        return failStart("invalid T56 algorithm");
+        return failStart(err, "invalid T56 algorithm");
     };
-    const t76_algorithm = copyOptionalBytes(t76_algorithm_ptr, t76_algorithm_len) catch {
+    const t76_algorithm = copyOptionalBytes(t76_algorithm_ptr, t76_algorithm_len) catch |err| {
         allocator().free(data);
         if (t56_algorithm.len != 0) allocator().free(t56_algorithm);
-        return failStart("invalid T76 algorithm");
+        return failStart(err, "invalid T76 algorithm");
     };
     const op = allocator().create(Operation) catch {
         allocator().free(data);
         if (t56_algorithm.len != 0) allocator().free(t56_algorithm);
         if (t76_algorithm.len != 0) allocator().free(t76_algorithm);
-        return failStart("out of memory");
+        return failStart(error.OutOfMemory, "out of memory");
     };
     op.* = .{
         .kind = .write,
@@ -466,11 +473,15 @@ export fn mp_operation_error_code(handle: u32) u32 {
 }
 
 export fn mp_operation_abort(handle: u32) u32 {
-    const op = operationFromHandle(handle);
+    return abortOperation(operationFromHandle(handle));
+}
+
+fn abortOperation(op: *Operation) u32 {
     op.awaiting = false;
     setOperationError(op, error.OperationAborted);
     op.state = abortState(op);
-    return 0;
+    // EP1 cannot carry an in-band cancellation command while raw data is pending.
+    return @intFromBool(op.t56_payload_pending);
 }
 
 export fn mp_operation_offset(handle: u32) u32 {
@@ -532,6 +543,7 @@ fn nextTransfer(op: *Operation) !Transfer {
             const bitstream = op.t56_algorithm;
             if (bitstream.len == 0) return error.AlgorithmUnavailable;
             endian.storeInt(op.command[4..8], bitstream.len, .little);
+            op.t56_payload_pending = true;
             return outTransfer(op, endpoints.command, op.command[0..packet.bitstream_header_len]);
         },
         .send_t56_bitstream_payload => {
@@ -621,6 +633,7 @@ fn nextTransfer(op: *Operation) !Transfer {
                 endian.storeInt(op.command[8..12], blockCount(op.data.len, op.descriptor.write_buffer_size), .little);
                 endian.storeInt(op.command[12..16], len, .little);
             }
+            if (op.programmer == .t56) op.t56_payload_pending = true;
             return outTransfer(op, endpoints.command, op.command[0..command_len]);
         },
         .send_write_payload => {
@@ -687,12 +700,13 @@ fn completeTransfer(op: *Operation, data: []const u8) !void {
             op.programmer = info.programmer;
             op.descriptor = op.device.descriptor(info.programmer);
             const protocol_capabilities = capabilities.forProgrammer(info.programmer) orelse return error.UnsupportedProgrammer;
-            try validateOperationAlgorithm(op);
             if (op.kind == .pin_check) {
                 if (!protocol_capabilities.supports_pin_check or !validPinCheck(op.device)) return error.PinCheckUnavailable;
                 op.state = .send_pin_reset;
                 return;
-            } else if (op.kind == .read) {
+            }
+            try validateOperationAlgorithm(op);
+            if (op.kind == .read) {
                 const size = memorySize(op.device, op.memory);
                 if (size == 0) return error.EmptyMemoryRegion;
                 op.data = try allocator().alloc(u8, size);
@@ -745,7 +759,10 @@ fn completeTransfer(op: *Operation, data: []const u8) !void {
             op.state = .failed;
         },
         .send_t56_bitstream_header => op.state = .send_t56_bitstream_payload,
-        .send_t56_bitstream_payload => op.state = .send_begin,
+        .send_t56_bitstream_payload => {
+            op.t56_payload_pending = false;
+            op.state = .send_begin;
+        },
         .send_t76_bitstream_begin => {
             op.t76_fpga_dirty = true;
             op.state = .recv_t76_bitstream_begin;
@@ -842,21 +859,17 @@ fn completeTransfer(op: *Operation, data: []const u8) !void {
                 setShortRead(op, source.len, len);
                 return error.ShortRead;
             }
-            for (source) |byte| {
-                if (byte != op.device.blank_value) return error.TargetNotBlank;
-            }
+            op.block_nonblank = !std.mem.allEqual(u8, source, op.device.blank_value);
             op.offset += len;
             op.state = if (capabilities.forProgrammer(op.programmer).?.status_after_read_block)
                 .blank_send_read_status
-            else if (op.programmer == .t76 and op.offset < memorySize(op.device, op.memory))
-                .blank_recv_read_payload
             else
-                afterBlankReadStatus(op);
+                try afterBlankReadStatus(op);
         },
         .blank_send_read_status => op.state = .blank_recv_read_status,
         .blank_recv_read_status => {
             try checkStatus(op, data);
-            op.state = afterBlankReadStatus(op);
+            op.state = try afterBlankReadStatus(op);
         },
         .send_end_after_blank => {
             op.transaction_open = false;
@@ -874,6 +887,7 @@ fn completeTransfer(op: *Operation, data: []const u8) !void {
         },
         .send_write_cmd => op.state = .send_write_payload,
         .send_write_payload => {
+            op.t56_payload_pending = false;
             if (capabilities.forProgrammer(op.programmer).?.status_after_write_block) {
                 op.state = .send_write_status;
                 return;
@@ -1080,6 +1094,7 @@ fn devicePinNumber(zif_pin: u8, package_pins: u8) !u8 {
 }
 
 fn cleanupState(op: *Operation) State {
+    if (op.t56_payload_pending) return .failed;
     if (op.transaction_open and op.state != .send_final_end and op.state != .send_abort_end) return .send_abort_end;
     if (op.pin_drivers_active and op.state != .send_pin_cleanup and op.state != .send_abort_pin_reset) return .send_abort_pin_reset;
     if (op.t76_fpga_dirty and op.state != .send_t76_reset and op.state != .send_abort_t76_reset) return .send_abort_t76_reset;
@@ -1087,6 +1102,7 @@ fn cleanupState(op: *Operation) State {
 }
 
 fn abortState(op: *Operation) State {
+    if (op.t56_payload_pending) return .failed;
     if (op.transaction_open) return .send_abort_end;
     if (op.pin_drivers_active) return .send_abort_pin_reset;
     if (op.t76_fpga_dirty) return .send_abort_t76_reset;
@@ -1125,8 +1141,10 @@ fn needsT76EarlyUnprotect(op: *Operation) bool {
     return flags.off_protect_before;
 }
 
-fn afterBlankReadStatus(op: *Operation) State {
-    return if (op.offset < memorySize(op.device, op.memory)) .blank_send_read_cmd else .send_end_after_blank;
+fn afterBlankReadStatus(op: *Operation) !State {
+    if (op.block_nonblank) return error.TargetNotBlank;
+    if (op.offset == memorySize(op.device, op.memory)) return .send_end_after_blank;
+    return if (op.programmer == .t76) .blank_recv_read_payload else .blank_send_read_cmd;
 }
 
 fn isBlankCheckState(state: State) bool {
@@ -1200,7 +1218,8 @@ fn checkChipId(op: *Operation, data: []const u8) !void {
     const id_len = @min(op.device.chip_id_bytes_count, 4);
     const byte_order: endian.Endian = if (id_type == 3 or id_type == 4) .little else .big;
     const actual: u32 = if (id_len == 0) 0 else @intCast(endian.loadInt(data[2 .. 2 + id_len], byte_order));
-    if (actual != op.device.chip_id and !op.continue_on_id_mismatch) return error.ChipIdMismatch;
+    const id = t48.ChipId{ .id_type = id_type, .value = actual };
+    if (!id.matches(op.device.chip_id) and !op.continue_on_id_mismatch) return error.ChipIdMismatch;
 }
 
 fn setShortRead(op: *Operation, actual: usize, required: usize) void {
@@ -1380,6 +1399,7 @@ fn clearLastResult() void {
 }
 
 fn clearLastError() void {
+    last_error_code = 0;
     if (last_error.len == 0) return;
     allocator().free(last_error);
     last_error = &.{};
@@ -1446,6 +1466,7 @@ fn errorCode(err: anyerror) u32 {
         error.ProtectionUnsupported => 27,
         error.InvalidAlgorithm => 28,
         error.VerifyRequired => 29,
+        error.InvalidInput => 30,
         else => 1,
     };
 }
@@ -1465,8 +1486,9 @@ fn phaseCode(state: State) u32 {
     };
 }
 
-fn failStart(message: []const u8) u32 {
+fn failStart(err: anyerror, message: []const u8) u32 {
     _ = setError(message);
+    last_error_code = errorCode(err);
     return 0;
 }
 
@@ -1495,6 +1517,7 @@ test "Wasm start write rejects empty input before operation allocation" {
     const rc = mp_start_write_rom(1, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0);
     try std.testing.expectEqual(@as(u32, 0), rc);
     try std.testing.expectEqualStrings("input data is empty", last_error);
+    try std.testing.expectEqual(errorCode(error.InputTooLarge), mp_last_error_code());
 }
 
 test "Wasm start write rejects a null pointer with non-empty input" {
@@ -1503,6 +1526,7 @@ test "Wasm start write rejects a null pointer with non-empty input" {
     const rc = mp_start_write_rom(1, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0);
     try std.testing.expectEqual(@as(u32, 0), rc);
     try std.testing.expectEqualStrings("invalid data pointer", last_error);
+    try std.testing.expectEqual(errorCode(error.InvalidInput), mp_last_error_code());
 }
 
 test "ABI result and error buffers clear each other" {
@@ -1614,6 +1638,23 @@ test "Wasm chip ID check ends and restarts the programming transaction" {
     try std.testing.expectEqual(command.begin_transaction, op.command[0]);
 }
 
+test "Wasm rejects unknown chip ID formats even when the value matches" {
+    for ([_]model.Programmer{ .t48, .t56 }) |programmer| {
+        const device = try catalog.find("M27C64A", programmer);
+        var op = Operation{
+            .kind = .write,
+            .requested_programmer = programmer,
+            .programmer = programmer,
+            .device = device,
+            .descriptor = device.descriptor(programmer),
+            .memory = .code,
+            .state = .recv_chip_id,
+            .transaction_open = true,
+        };
+        try std.testing.expectError(error.ChipIdMismatch, completeTransfer(&op, &.{ 0xff, 0, 0x9b, 0x08 }));
+    }
+}
+
 test "T56 and T76 Wasm transaction restarts do not re-upload the algorithm" {
     const restart_states = [_]State{
         .send_end_after_chip_id,
@@ -1669,7 +1710,41 @@ test "Wasm non-erasable writes reject a nonblank target" {
     try expectNextTransfer(&op, .in, endpoints.payload, 512);
     var target = [_]u8{0xff} ** 512;
     target[0] = 0;
-    try std.testing.expectError(error.TargetNotBlank, completeTransfer(&op, &target));
+    try completeTransfer(&op, &target);
+    try expectNextTransfer(&op, .out, endpoints.command, packet.short_command_len);
+    try std.testing.expectEqual(command.request_status, op.command[0]);
+    try completeTransfer(&op, &.{});
+    try expectNextTransfer(&op, .in, endpoints.command, packet.status_len);
+    try std.testing.expectError(error.TargetNotBlank, completeTransfer(&op, &status));
+}
+
+test "T48 and T56 Wasm report hardware faults during a nonblank block read" {
+    for ([_]model.Programmer{ .t48, .t56 }) |programmer| {
+        const device = try catalog.find("M27C64A", programmer);
+        for ([_]usize{ 0, 12 }) |fault_byte| {
+            var op = Operation{
+                .kind = .write,
+                .requested_programmer = programmer,
+                .programmer = programmer,
+                .device = device,
+                .descriptor = device.descriptor(programmer),
+                .memory = .code,
+                .state = .blank_recv_read_payload,
+                .transaction_open = true,
+            };
+            const last_block = [_]u8{0} ** packet.t48_min_read_payload_len;
+            op.offset = device.code_memory_size - last_block.len;
+            try completeTransfer(&op, &last_block);
+            try expectNextTransfer(&op, .out, endpoints.command, packet.short_command_len);
+            try std.testing.expectEqual(command.request_status, op.command[0]);
+            try completeTransfer(&op, &.{});
+            try expectNextTransfer(&op, .in, endpoints.command, packet.status_len);
+            var status = [_]u8{0} ** packet.status_len;
+            status[fault_byte] = 1;
+            const fault = if (fault_byte == 12) error.Overcurrent else error.ProgrammerStatusError;
+            try std.testing.expectError(fault, completeTransfer(&op, &status));
+        }
+    }
 }
 
 test "Wasm blank check uses a separate write transaction" {
@@ -2340,4 +2415,77 @@ fn expectNextTransfer(op: *Operation, kind: TransferKind, endpoint: u8, len: u32
     try std.testing.expectEqual(kind, transfer.kind);
     try std.testing.expectEqual(endpoint, transfer.endpoint);
     try std.testing.expectEqual(len, transfer.len);
+}
+
+test "auto pin check on T56 fails as unavailable before requesting an algorithm" {
+    const device = try catalog.find("AT28C64B", .auto);
+    var op = Operation{
+        .kind = .pin_check,
+        .requested_programmer = .auto,
+        .device = device,
+        .descriptor = device.descriptor(.t48),
+        .memory = .code,
+        .state = .recv_info,
+    };
+    var info = [_]u8{0} ** packet.system_info_response_min_len;
+    info[4] = 1;
+    info[6] = 6;
+    try std.testing.expectError(error.PinCheckUnavailable, completeTransfer(&op, &info));
+}
+
+test "interrupted T56 bitstream reports unsafe command framing on abort" {
+    const device = try catalog.find("AT28C64B", .t56);
+    var algorithm = [_]u8{ 1, 2, 3, 4 };
+    var op = Operation{
+        .kind = .read,
+        .requested_programmer = .t56,
+        .programmer = .t56,
+        .device = device,
+        .descriptor = device.descriptor(.t56),
+        .memory = .code,
+        .state = .send_t56_bitstream_header,
+        .t56_algorithm = &algorithm,
+    };
+    defer clearOperationError(&op);
+    try expectNextTransfer(&op, .out, endpoints.command, packet.bitstream_header_len);
+    try std.testing.expectEqual(command.write_bitstream, op.command[0]);
+    try completeTransfer(&op, &.{});
+    try expectNextTransfer(&op, .out, endpoints.command, algorithm.len);
+    var interrupted = op;
+    defer clearOperationError(&interrupted);
+    try std.testing.expect(abortOperation(&interrupted) != 0);
+    try std.testing.expectEqual(State.failed, interrupted.state);
+
+    try completeTransfer(&op, &.{});
+    try std.testing.expectEqual(State.send_begin, op.state);
+    try std.testing.expectEqual(@as(u32, 0), abortOperation(&op));
+}
+
+test "aborting between T56 write command and page payload cannot send END on EP1" {
+    const device = try catalog.find("AT28C64B", .t56);
+    var bytes = [_]u8{0xa5};
+    var page: [128]u8 = undefined;
+    var op = Operation{
+        .kind = .write,
+        .requested_programmer = .t56,
+        .programmer = .t56,
+        .device = device,
+        .descriptor = device.descriptor(.t56),
+        .memory = .code,
+        .data = &bytes,
+        .payload = &page,
+        .state = .send_write_cmd,
+        .transaction_open = true,
+    };
+    defer clearOperationError(&op);
+    try expectNextTransfer(&op, .out, endpoints.command, packet.short_command_len);
+    try completeTransfer(&op, &.{});
+    var interrupted = op;
+    defer clearOperationError(&interrupted);
+    try std.testing.expect(abortOperation(&interrupted) != 0);
+    try std.testing.expectEqual(State.failed, interrupted.state);
+    try expectNextTransfer(&op, .out, endpoints.command, page.len);
+    try completeTransfer(&op, &.{});
+    try std.testing.expectEqual(@as(u32, 0), abortOperation(&op));
+    try std.testing.expectEqual(State.send_abort_end, op.state);
 }

@@ -1,3 +1,4 @@
+import { waitForCallback } from "./cancellation";
 import { Result } from "better-result";
 import type { Result as BetterResult } from "better-result";
 import { WebUSBTransferError, WebUSBUnavailableError, XgecuWebUSBError, xgecuErrorFromUnknown } from "./errors";
@@ -36,7 +37,7 @@ interface DeviceState {
   operations: number;
   poisoned: boolean;
   references: number;
-  sessionEstablished: boolean;
+  session: "new" | "established" | "lost";
 }
 
 export class WebUSBProgrammerConnection implements ProgrammerConnection {
@@ -49,7 +50,7 @@ export class WebUSBProgrammerConnection implements ProgrammerConnection {
   }
 
   get opened(): boolean {
-    return this.device.opened;
+    return !this.isClosed && this.device.opened;
   }
 
   get vendorId(): number {
@@ -73,11 +74,11 @@ export class WebUSBProgrammerConnection implements ProgrammerConnection {
   }
 
   get isClosed(): boolean {
-    return this.closed;
+    return this.closed || this.state !== deviceStates.get(this.device) || sessionLost(this.device, this.state);
   }
 
   async close(): Promise<void> {
-    if (this.closed) return;
+    if (this.isClosed) return;
     if (this.state.operations !== 0) {
       throw new XgecuWebUSBError("A programmer operation is still in progress for this programmer.", "OperationInProgress");
     }
@@ -93,8 +94,12 @@ export class WebUSBProgrammerConnection implements ProgrammerConnection {
     try {
       try {
         if (this.device.opened && this.state.claimed) await this.device.releaseInterface?.(INTERFACE_NUMBER);
-      } catch {
-        // Closing is the cleanup path; a stale claimed-interface state should not keep the device open.
+      } catch (error) {
+        // Closing an owned session also releases its interface. On a caller-owned
+        // session the wrapper must retain the claim so release can be retried.
+        if (this.device.opened && !this.state.openedByLibrary && !this.state.poisoned) {
+          throw new XgecuWebUSBError("Failed to release USB interface 0.", "WebUSBLifecycleFailed", error);
+        }
       }
       this.state.claimed = false;
       if (this.device.opened && (this.state.openedByLibrary || this.state.poisoned)) await this.device.close();
@@ -105,7 +110,7 @@ export class WebUSBProgrammerConnection implements ProgrammerConnection {
       this.state.references = 0;
       // USB close only releases the host session; it cannot establish that the
       // chip was powered down. Preserve quarantine for this device in this page.
-      this.state.sessionEstablished = false;
+      this.state.session = "new";
       this.state.detectedProgrammer = undefined;
       this.closed = true;
     } finally {
@@ -200,15 +205,17 @@ export class BrowserXgecuWebUSB implements XgecuWebUSB {
       const size = memorySize(device, operation.memory);
       if (size === 0) throw new XgecuWebUSBError("Selected memory region is empty.", "EmptyMemoryRegion");
       await ensureReady(usbDevice);
+      throwIfAborted(operation.signal);
       const algorithmProgrammer = await programmerForAlgorithms(
         this.wasm,
         usbDevice,
         operation.programmerKind,
         this.algorithmProvider
       );
-      const algorithms = await loadAlgorithms(this.algorithmProvider, device, algorithmProgrammer);
+      throwIfAborted(operation.signal);
+      const algorithms = await loadAlgorithms(this.algorithmProvider, device, algorithmProgrammer, operation.signal);
       const handle = this.wasm.startReadROM({
-        programmer: operation.programmerKind,
+        programmer: programmerForEndpoints(usbDevice, operation.programmerKind, "read"),
         device: operation.device,
         memory: operation.memory,
         skipIdCheck: operation.skipIdCheck,
@@ -246,7 +253,11 @@ export class BrowserXgecuWebUSB implements XgecuWebUSB {
         throw new XgecuWebUSBError("Pin-contact checking is unavailable for this device and programmer.", "PinCheckUnavailable");
       }
       await ensureReady(usbDevice);
-      const handle = this.wasm.startPinCheck({ programmer: programmerKind, device: deviceName });
+      const expected = expectedProgrammer(usbDevice, programmerKind);
+      if (expected !== "auto" && expected !== "t48") {
+        throw new XgecuWebUSBError("Pin-contact checking requires a T48.", "PinCheckUnavailable");
+      }
+      const handle = this.wasm.startPinCheck({ programmer: expected, device: deviceName });
       const bytes = await this.wasm.runOperation(handle, (transfer) => performWebUSBTransfer(usbDevice, transfer), {
         signal,
         onCleanupFailure: () => markProgrammerPoisoned(usbDevice)
@@ -303,15 +314,17 @@ export class BrowserXgecuWebUSB implements XgecuWebUSB {
         throw new XgecuWebUSBError("The selected device does not support enabling protection after programming.", "ProtectionUnsupported");
       }
       await ensureReady(usbDevice);
+      throwIfAborted(operation.signal);
       const algorithmProgrammer = await programmerForAlgorithms(
         this.wasm,
         usbDevice,
         operation.programmerKind,
         this.algorithmProvider
       );
-      const algorithms = await loadAlgorithms(this.algorithmProvider, device, algorithmProgrammer);
+      throwIfAborted(operation.signal);
+      const algorithms = await loadAlgorithms(this.algorithmProvider, device, algorithmProgrammer, operation.signal);
       const handle = this.wasm.startWriteROM({
-        programmer: writeProgrammerForEndpoints(usbDevice, operation.programmerKind),
+        programmer: programmerForEndpoints(usbDevice, operation.programmerKind, "write"),
         device: operation.device,
         memory: operation.memory,
         data: operation.data,
@@ -378,20 +391,25 @@ async function ensureReady(device: USBDeviceLike): Promise<void> {
 }
 
 async function openAndClaim(device: USBDeviceLike, forOperation = false): Promise<void> {
-  const state = stateFor(device);
+  let state = stateFor(device);
   if (state.lifecycleActive || (!forOperation && state.operations !== 0)) {
     throw new XgecuWebUSBError("A USB lifecycle operation is already in progress for this programmer.", "OperationInProgress");
-  }
-  if (forOperation && !device.opened && state.sessionEstablished) {
-    throw new XgecuWebUSBError("The programmer connection was lost. Reconnect before starting another operation.", "WebUSBLifecycleFailed");
   }
   if (state.poisoned) {
     throw new XgecuWebUSBError("Hardware cleanup failed. Disconnect USB power, then reload this page before reconnecting.", "WebUSBLifecycleFailed");
   }
+  if (sessionLost(device, state)) {
+    // All wrappers and their reference counts belong to the lost USB session.
+    if (forOperation) {
+      throw new XgecuWebUSBError("The programmer connection was lost. Reconnect before starting another operation.", "WebUSBLifecycleFailed");
+    }
+    deviceStates.delete(device);
+    state = stateFor(device);
+  }
   state.lifecycleActive = true;
   let openedHere = false;
   try {
-    if (state.references === 0 && state.openedByLibrary && !state.sessionEstablished) {
+    if (state.references === 0 && state.openedByLibrary && state.session === "new") {
       // Setup returned no wrapper, but a failed rollback may still own USB.
       // Finish that close before allowing a new connection to acquire it.
       if (device.opened) await lifecycle("close USB device after failed connection", () => device.close());
@@ -410,20 +428,29 @@ async function openAndClaim(device: USBDeviceLike, forOperation = false): Promis
       await lifecycle("select USB configuration 1", () => device.selectConfiguration(DEFAULT_CONFIGURATION));
       state.claimed = false;
     }
-    if (!state.claimed) {
+    // WebUSB claimInterface() also succeeds on an interface the caller already
+    // claimed. Record ownership only when we acquire the claim ourselves.
+    const usbInterface = device.configuration?.interfaces?.find((entry) => entry.interfaceNumber === INTERFACE_NUMBER);
+    if (!state.claimed && !usbInterface?.claimed) {
       await lifecycle("claim USB interface 0", () => device.claimInterface(INTERFACE_NUMBER));
       state.claimed = true;
     }
     await ensureEndpointAlternate(device);
-    state.sessionEstablished = true;
+    state.session = "established";
   } catch (error) {
-    if (state.claimed) await device.releaseInterface?.(INTERFACE_NUMBER).catch(() => undefined);
-    state.claimed = false;
+    if (state.claimed) {
+      try {
+        await device.releaseInterface?.(INTERFACE_NUMBER);
+        state.claimed = false;
+      } catch {
+        // Keep the outstanding claim for close or reconnect to release.
+      }
+    }
     if (openedHere && device.opened) await device.close().catch(() => undefined);
     if (openedHere) {
       // A rejected close does not transfer ownership back to the caller.
       state.openedByLibrary = device.opened;
-      state.sessionEstablished = false;
+      state.session = "new";
     }
     throw error;
   } finally {
@@ -441,13 +468,15 @@ async function ensureEndpointAlternate(device: USBDeviceLike): Promise<void> {
   if (hasRequiredEndpoints(usbInterface.alternate)) return;
   const alternate = usbInterface.alternates.find(hasRequiredEndpoints) ??
     (device.productId === T48_T56_PRODUCT_ID
-      ? usbInterface.alternates.find(hasCommandEndpoints)
+      ? usbInterface.alternates.find(hasT48ReadEndpoints) ?? usbInterface.alternates.find(hasCommandEndpoints)
       : undefined);
   if (!alternate) {
     throw new XgecuWebUSBError("USB interface 0 does not expose the required bulk endpoints for this programmer.", "WebUSBLifecycleFailed");
   }
-  if (alternate === usbInterface.alternate) return;
+  if (alternate.alternateSetting === usbInterface.alternate.alternateSetting) return;
   if (!device.selectAlternateInterface) {
+    // A fixed-alternate adapter can still operate a T56 over the active command endpoints.
+    if (device.productId === T48_T56_PRODUCT_ID && hasCommandEndpoints(usbInterface.alternate)) return;
     throw new XgecuWebUSBError("USB interface 0 requires an unsupported alternate setting.", "WebUSBLifecycleFailed");
   }
   await lifecycle("select USB interface 0 alternate", () => device.selectAlternateInterface!(INTERFACE_NUMBER, alternate.alternateSetting));
@@ -459,24 +488,41 @@ function hasCommandEndpoints(alternate: Parameters<typeof hasProgrammerEndpoints
   ));
 }
 
-function writeProgrammerForEndpoints(device: USBDeviceLike, requested: ProgrammerKind): ProgrammerKind {
+function hasT48ReadEndpoints(alternate: Parameters<typeof hasProgrammerEndpoints>[0]): boolean {
+  return hasCommandEndpoints(alternate) && alternate.endpoints.some((endpoint) =>
+    endpoint.endpointNumber === 2 && endpoint.direction === "in" && endpoint.type === "bulk"
+  );
+}
+
+// Bind each operation's system-info check to the model already established for
+// this open session. T48 and T56 share a product ID and require a protocol probe.
+function expectedProgrammer(device: USBDeviceLike, requested: ProgrammerKind): ProgrammerKind {
+  const isT76 = device.productId === T76_PRODUCT_ID;
+  const known = isT76 ? "t76" : stateFor(device).detectedProgrammer;
+  if (requested === "auto") return known ?? "auto";
+  if ((requested === "t76") !== isT76 || (known !== undefined && known !== requested)) {
+    throw new XgecuWebUSBError("The programmer identity and requested model disagree.", "ProgrammerMismatch");
+  }
+  return requested;
+}
+
+function programmerForEndpoints(device: USBDeviceLike, requestedKind: ProgrammerKind, operation: "read" | "write"): ProgrammerKind {
   // Minimal transport adapters may omit descriptors. Browser WebUSB supplies
   // them, so recheck the active alternate after all asynchronous setup.
   const configuration = device.configuration;
   if (!device.opened || configuration?.configurationValue !== DEFAULT_CONFIGURATION) {
-    throw new XgecuWebUSBError("The programmer USB configuration changed before writing.", "WebUSBLifecycleFailed");
+    throw new XgecuWebUSBError("The programmer USB configuration changed before the operation.", "WebUSBLifecycleFailed");
   }
   const isT76 = device.productId === T76_PRODUCT_ID;
-  if (requested !== "auto" && (requested === "t76") !== isT76) {
-    throw new XgecuWebUSBError("USB identity and requested programmer model disagree.", "ProgrammerMismatch");
-  }
+  const requested = expectedProgrammer(device, requestedKind);
   if (!configuration.interfaces) return requested;
   const alternate = configuration.interfaces.find((entry) => entry.interfaceNumber === INTERFACE_NUMBER)?.alternate;
   if (alternate && hasProgrammerEndpoints(alternate, device.productId)) return isT76 ? "t76" : requested;
-  // On the shared ID only T56 can write over a command-only alternate.
+  if (!isT76 && operation === "read" && alternate && hasT48ReadEndpoints(alternate)) return requested;
+  // On the shared ID only T56 can operate over a command-only alternate.
   // Pin auto to T56 here: Wasm checks system info before its first BEGIN.
   if (!isT76 && requested !== "t48" && alternate && hasCommandEndpoints(alternate)) return "t56";
-  throw new XgecuWebUSBError("The active USB alternate lacks the bulk endpoints required for writing.", "WebUSBLifecycleFailed");
+  throw new XgecuWebUSBError(`The active USB alternate lacks the bulk endpoints required for a ROM ${operation}.`, "WebUSBLifecycleFailed");
 }
 
 function hasProgrammerEndpoints(
@@ -495,10 +541,18 @@ function connectionFor(device: USBDeviceLike): ProgrammerConnection {
   return new WebUSBProgrammerConnection(device);
 }
 
+function sessionLost(device: USBDeviceLike, state: DeviceState): boolean {
+  // Record a loss even if an external owner opens this USBDevice again later.
+  if (state.session === "established" && !device.opened && !state.lifecycleActive && !state.poisoned) {
+    state.session = "lost";
+  }
+  return state.session === "lost";
+}
+
 function stateFor(device: USBDeviceLike): DeviceState {
   let state = deviceStates.get(device);
   if (!state) {
-    state = { claimed: false, lifecycleActive: false, openedByLibrary: false, operations: 0, poisoned: false, references: 0, sessionEstablished: false };
+    state = { claimed: false, lifecycleActive: false, openedByLibrary: false, operations: 0, poisoned: false, references: 0, session: "new" };
     deviceStates.set(device, state);
   }
   return state;
@@ -565,7 +619,8 @@ function memorySize(device: DeviceDetail, memory: NonNullable<WriteROMOptions["m
 async function loadAlgorithms(
   provider: AlgorithmProvider | undefined,
   device: DeviceDetail,
-  requiredProgrammer: AlgorithmRequirement["programmer"] | undefined
+  requiredProgrammer: AlgorithmRequirement["programmer"] | undefined,
+  signal?: AbortSignal
 ): Promise<{ t56Algorithm?: Uint8Array; t76Algorithm?: Uint8Array }> {
   if (!requiredProgrammer) return {};
   if (!provider) {
@@ -580,7 +635,8 @@ async function loadAlgorithms(
   if (!requirement) {
     throw new XgecuWebUSBError(`The catalog does not define a ${requiredProgrammer.toUpperCase()} algorithm for this device.`, "AlgorithmUnavailable");
   }
-  const bytes = await provider(requirement);
+  const bytes = await waitForCallback(provider(requirement), signal);
+  throwIfAborted(signal);
   if (!(bytes instanceof Uint8Array)) {
     throw new XgecuWebUSBError("The algorithm provider must return a Uint8Array.", "InvalidAlgorithm");
   }
@@ -637,7 +693,7 @@ async function quarantineProgrammer(device: USBDeviceLike, state: DeviceState): 
   if (device.opened) await device.close().catch(() => undefined);
   state.claimed = false;
   if (!device.opened) state.openedByLibrary = false;
-  state.sessionEstablished = false;
+  state.session = "new";
   state.detectedProgrammer = undefined;
 }
 

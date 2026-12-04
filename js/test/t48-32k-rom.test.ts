@@ -12,7 +12,7 @@ async function bridge() {
   return new WasmBridge(instance.exports as unknown as WasmExports);
 }
 
-function t48(options: { chipId?: number; initialByte?: number; badId?: boolean; failedErase?: boolean; corruptReadback?: boolean; size?: number; readBufferSize?: number; byteRewrite?: boolean } = {}) {
+function t48(options: { chipId?: number; idFormat?: number; initialByte?: number; badId?: boolean; failedErase?: boolean; corruptReadback?: boolean; size?: number; readBufferSize?: number; byteRewrite?: boolean } = {}) {
   const memory = new Uint8Array(options.size ?? 32768).fill(options.initialByte ?? 0x00);
   const commands: number[] = [];
   const reads: number[] = [];
@@ -63,7 +63,7 @@ function t48(options: { chipId?: number; initialByte?: number; badId?: boolean; 
     const response = new Uint8Array(transfer.length);
     if (command[0] === 0x00) { response[4] = 1; response[6] = 7; }
     else if (command[0] === 0x05) {
-      response[0] = 1;
+      response[0] = options.idFormat ?? 1;
       const chipId = options.chipId ?? 0xda02;
       response[2] = chipId >>> 8;
       response[3] = options.badId ? 0xff : chipId & 0xff;
@@ -122,6 +122,55 @@ describe("W27C257 shipped T48 profile", () => {
     expect(fake.commands.at(-1)).toBe(0x04);
   });
 
+  it("ends an active transaction when cancellation interrupts an asynchronous progress handler", async () => {
+    const api = await bridge();
+    const fake = t48();
+    const controller = new AbortController();
+    const handle = api.startReadROM({ ...writeOptions, device });
+    const operation = api.runOperation(handle, fake.transfer, {
+      signal: controller.signal,
+      onProgress({ phase }) {
+        if (phase === "identifying") {
+          queueMicrotask(() => controller.abort());
+          return new Promise<void>(() => {});
+        }
+      },
+    });
+
+    await expect(operation).rejects.toMatchObject({ code: "OperationAborted" });
+    expect(fake.commands.at(-1)).toBe(0x04);
+    expect(fake.commands).not.toContain(0x05);
+  }, 1000);
+
+  it("preserves a verified write when its done notification races with cancellation", async () => {
+    const api = await bridge();
+    const fake = t48();
+    const controller = new AbortController();
+    const image = new Uint8Array(32768).fill(0x5a);
+    const handle = api.startWriteROM({ ...writeOptions, device, data: image });
+    await api.runOperation(handle, fake.transfer, {
+      signal: controller.signal,
+      onProgress({ phase }) {
+        if (phase === "done") controller.abort();
+      },
+    });
+
+    expect(controller.signal.aborted).toBe(true);
+    expect(fake.memory).toEqual(image);
+    expect(fake.commands.at(-1)).toBe(0x04);
+  });
+
+  it("rejects an unknown chip ID format before erasing a matching numeric ID", async () => {
+    const api = await bridge();
+    const fake = t48({ idFormat: 0xff });
+    const write = api.startWriteROM({ ...writeOptions, device, data: new Uint8Array(32768) });
+    await expect(api.runOperation(write, fake.transfer)).rejects.toMatchObject({ code: "ChipIdMismatch" });
+    expect(fake.commands).toContain(0x05);
+    expect(fake.commands.at(-1)).toBe(0x04);
+    expect(fake.commands).not.toContain(0x0e);
+    expect(fake.writes).toHaveLength(0);
+  });
+
   it.each([32767, 32769, 65536])("rejects %i-byte erase/write before powering the chip", async (length) => {
     const api = await bridge();
     expect(() => api.startWriteROM({ ...writeOptions, device, data: new Uint8Array(length) }))
@@ -178,7 +227,7 @@ describe("W27C257 shipped T48 profile", () => {
     expect(api.resolveDevice(device, "t76")).toBeNull();
     for (const protection of [{ unprotectBefore: true }, { protectAfter: true }]) {
       expect(() => api.startWriteROM({ ...writeOptions, ...protection, device, data: new Uint8Array(32768) }))
-        .toThrow("ProtectionUnsupported");
+        .toThrow(expect.objectContaining({ code: "ProtectionUnsupported" }));
     }
   });
 });
@@ -187,11 +236,19 @@ it.each(["W27E257", "W27E257@DIP28", "W27E257-10", "W27E257-12", "W27E257-15"])(
   "rejects withheld %s before creating an operation", async (device) => {
     const api = await bridge();
     expect(api.resolveDevice(device, "t48")).toBeNull();
-    expect(() => api.startReadROM({ ...writeOptions, device })).toThrow("device not found or unsupported");
+    expect(() => api.startReadROM({ ...writeOptions, device })).toThrow(expect.objectContaining({ code: "DeviceNotFound" }));
     expect(() => api.startWriteROM({ ...writeOptions, device, data: new Uint8Array(32768) }))
-      .toThrow("device not found or unsupported");
+      .toThrow(expect.objectContaining({ code: "DeviceNotFound" }));
   },
 );
+
+it.each(["t48", "t56"] as const)("preserves %s write preflight error codes", async (programmer) => {
+  const api = await bridge();
+  const options = { ...writeOptions, programmer, device: "AT28C64B", data: new Uint8Array(8193) };
+  expect(() => api.startWriteROM(options)).toThrow(expect.objectContaining({ code: "InputTooLarge" }));
+  expect(() => api.startWriteROM({ ...options, memory: "data" }))
+    .toThrow(expect.objectContaining({ code: "EmptyMemoryRegion" }));
+});
 
 const t48Targets = (await bridge()).deviceList({ programmer: "t48" });
 

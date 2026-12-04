@@ -14,7 +14,7 @@ queries system information without starting a chip transaction; it does not infe
 the model from a product name or the shared T48/T56 USB ID.
 
 The high-level browser API serializes operations per physical programmer. A second `identifyProgrammer`, `checkPinContacts`, `readROM`, or `writeROM` call on the same device, or an attempt to close its connection during an operation, throws `XgecuWebUSBError` with `code === "OperationInProgress"` until the first operation completes.
-An unexpected device close or physical disconnect invalidates the active connection for programmer operations. Reconnect explicitly before writing so applications can invalidate stale backups and confirmations.
+An unexpected device close or physical disconnect invalidates the active connection for programmer operations. Reconnect explicitly before writing so applications can invalidate stale backups and confirmations. When the API observes that a session has closed, reconnecting creates a new session. Wrappers from the lost session cannot operate on or close the new session.
 
 Endpoint mapping:
 
@@ -26,11 +26,13 @@ Endpoint mapping:
 | Payload in | `transferIn(2, length)` for T48 and T76 payloads |
 | T76 payload out | `transferOut(5, frame)` |
 
-T48 write commands retain the logical byte count but endpoint 2 payloads are padded to the catalogued write-buffer size. T48 reads shorter than 64 bytes request a 64-byte USB frame and consume only the logical byte count, matching minipro and T48 firmware behavior.
+T48 write commands retain the logical byte count but endpoint 2 payloads are padded to the catalogued write-buffer size. T48 reads shorter than 64 bytes request a 64-byte USB buffer. Native Zig and Wasm accept a short packet only when it contains every logical byte.
 T56 block reads and writes use endpoint 1 according to the current protocol implementation. T56 reads are capped to the protocol payload window before the extra status trailer is requested.
 T76 sends one 16-byte initializer before a code-memory read or write sequence. Consecutive reads arrive on endpoint 2; each write block is a 16-byte header plus data on endpoint 5. T76 does not use per-block status polling.
 When WebUSB descriptors are available, connection setup selects the model-specific bulk endpoint set. T48/T56 retains an endpoint 1-only fallback because those models share a USB product ID and T56 moves block payloads over the command endpoint.
-Before a write, the SDK checks the active alternate again after loading any local algorithm. T48 needs bulk endpoints 1 and 2 in both directions. A command-only alternate permits a T56 write only after the operation confirms the T56 identity. These checks run before the chip transaction begins. Custom USB adapters that omit interface descriptors must provide the required endpoints themselves.
+Before a read or write, the SDK checks the active alternate again after loading any local algorithm. T48 reads require bulk endpoint 1 in both directions and endpoint 2 IN. Writes require bulk endpoints 1 and 2 in both directions. A command-only alternate permits a T56 read or write only after the operation confirms the T56 identity. These checks run before the chip transaction begins. Custom USB adapters that omit interface descriptors must provide the required endpoints themselves.
+
+T56 sends FPGA uploads and ROM page writes as a header followed by raw bytes on the same command endpoint. If either transfer is interrupted, the connection is quarantined because the next command could be consumed as payload. Disconnect USB power and reconnect using a freshly loaded page.
 
 T56 and T76 transactions require a user-local algorithm bitstream. Catalog records pin the required name, decoded size, and SHA-256 but never contain payload bytes. `createAlgorithmXmlProvider()` can decode a user-selected local `algorithm.xml`; the browser and Wasm validation layers reject missing, corrupt, or mismatched payloads before upload.
 The T56 ABI emits a header followed by the padded bitstream. T76 uses acknowledged begin/end frames with 504-byte chunks and resets the FPGA during final or abort cleanup.
@@ -82,6 +84,6 @@ SDK retains ownership of the open USB session and retries that close before
 returning a connection on a subsequent request. Neither recovery path clears
 quarantine from failed chip-transaction cleanup.
 
-`performWebUSBTransfer()` validates WebUSB transfer statuses and exact OUT byte counts. Successful short IN packets are passed to Wasm because WebUSB's requested IN length is a maximum; the protocol state machine validates the minimum bytes required for each response. Programmer names, manufacturer names, and serial numbers are trimmed at the first NUL from USB string descriptors. `WebUSBProgrammerConnection.close()` releases interface 0 and closes devices opened by this API after all shared connection references are closed.
+`performWebUSBTransfer()` validates WebUSB transfer statuses and exact OUT byte counts. Successful short IN packets are passed to Wasm because WebUSB's requested IN length is a maximum; the protocol state machine validates the minimum bytes required for each response. Programmer names, manufacturer names, and serial numbers are trimmed at the first NUL from USB string descriptors. `WebUSBProgrammerConnection.close()` releases interface 0 when the SDK acquired its claim and closes devices opened by this API after all shared connection references are closed.
 High-level browser APIs serialize programmer operations per physical programmer and throw package-owned `XgecuWebUSBError` objects for expected failures.
 ROM operations send a final `end_transaction` transfer on normal completion and attempt an `end_transaction` during abort or transfer failure cleanup. T76 operations additionally reset the FPGA; T48 pin checks reset all pin drivers instead. A failed cleanup through the high-level API quarantines the USB device for the page lifetime, including new connections to the same device. Disconnect USB power, then reload the page before reconnecting. [WebUSB `close()`](https://wicg.github.io/webusb/#dom-usbdevice-close) only ends the host session; it does not prove that chip power is off. Physical power removal remains the operator's responsibility. Each low-level Wasm operation handle can be run once; dispose an unstarted handle with `disposeOperation()`.

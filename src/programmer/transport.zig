@@ -31,7 +31,14 @@ pub const Transport = struct {
     }
 
     pub fn readPayload(self: Transport, out: []u8, limit: usize) Error!void {
-        if (try self.vtable.read_payload(self.context, out, limit) != out.len) return Error.Io;
+        try self.readPayloadAtLeast(out, limit, out.len);
+    }
+
+    /// A padded USB IN buffer can be larger than the logical payload.
+    pub fn readPayloadAtLeast(self: Transport, out: []u8, limit: usize, required: usize) Error!void {
+        if (required > out.len) return Error.Io;
+        const received = try self.vtable.read_payload(self.context, out, limit);
+        if (received < required or received > out.len) return Error.Io;
     }
 
     pub fn close(self: Transport) void {
@@ -54,6 +61,7 @@ pub const FakeTransport = struct {
     send_calls: usize = 0,
     write_payload_calls: usize = 0,
     read_payload_calls: usize = 0,
+    last_read_payload_len: usize = 0,
     short_send_call: ?usize = null,
     short_write_payload_call: ?usize = null,
     short_read_payload_call: ?usize = null,
@@ -102,6 +110,7 @@ pub const FakeTransport = struct {
         _ = limit;
         const self: *FakeTransport = @ptrCast(@alignCast(context));
         self.read_payload_calls += 1;
+        self.last_read_payload_len = out.len;
         var len = @min(self.payload_response.len, out.len);
         if (self.short_read_payload_call == self.read_payload_calls and len == out.len and len != 0) len -= 1;
         @memcpy(out[0..len], self.payload_response[0..len]);
