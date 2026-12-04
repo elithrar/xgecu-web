@@ -93,8 +93,12 @@ export class WebUSBProgrammerConnection implements ProgrammerConnection {
     try {
       try {
         if (this.device.opened && this.state.claimed) await this.device.releaseInterface?.(INTERFACE_NUMBER);
-      } catch {
-        // Closing is the cleanup path; a stale claimed-interface state should not keep the device open.
+      } catch (error) {
+        // Closing the USB device releases its interfaces. A borrowed device
+        // stays open, so retain the claim and wrapper for a release retry.
+        if (this.device.opened && !this.state.openedByLibrary && !this.state.poisoned) {
+          throw new XgecuWebUSBError("Failed to release USB interface 0.", "WebUSBLifecycleFailed", error);
+        }
       }
       this.state.claimed = false;
       if (this.device.opened && (this.state.openedByLibrary || this.state.poisoned)) await this.device.close();

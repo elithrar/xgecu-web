@@ -298,6 +298,24 @@ describe("BrowserXgecuWebUSB", () => {
     expect(device.opened).toBe(false);
   });
 
+  it("retries interface release on an externally opened programmer", async () => {
+    const device = new FakeDevice();
+    await device.open();
+    const close = vi.spyOn(device, "close");
+    const releaseError = new DOMException("release failed", "NetworkError");
+    device.releaseInterface.mockRejectedValueOnce(releaseError);
+    const api = new BrowserXgecuWebUSB(fakeWasm(), fakeUsb(device));
+    const programmer = await api.connectProgrammer(device);
+
+    await expect(programmer.close()).rejects.toMatchObject({ code: "WebUSBLifecycleFailed", cause: releaseError });
+    await programmer.close();
+    await programmer.close();
+
+    expect(device.releaseInterface.mock.calls).toEqual([[0], [0]]);
+    expect(close).not.toHaveBeenCalled();
+    expect(device.opened).toBe(true);
+  });
+
   it("still closes when interface release fails", async () => {
     const device = new FakeDevice();
     device.failRelease = true;
