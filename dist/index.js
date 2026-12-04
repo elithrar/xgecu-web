@@ -1141,7 +1141,10 @@ async function z(t, n = !1) {
 	try {
 		r.references === 0 && r.openedByLibrary && !r.sessionEstablished && (t.opened && await $("close USB device after failed connection", () => t.close()), r.openedByLibrary = !1, r.claimed = !1, r.detectedProgrammer = void 0), t.opened || (r.claimed = !1, r.detectedProgrammer = void 0, await $("open USB device", () => t.open()), r.openedByLibrary = !0, i = !0), t.configuration?.configurationValue !== F && (await $("select USB configuration 1", () => t.selectConfiguration(F)), r.claimed = !1), r.claimed ||= (await $("claim USB interface 0", () => t.claimInterface(P)), !0), await lt(t), r.sessionEstablished = !0;
 	} catch (e) {
-		throw r.claimed && await t.releaseInterface?.(P).catch(() => void 0), r.claimed = !1, i && t.opened && await t.close().catch(() => void 0), i && (r.openedByLibrary = t.opened, r.sessionEstablished = !1), e;
+		if (r.claimed) try {
+			await t.releaseInterface?.(P), r.claimed = !1;
+		} catch {}
+		throw i && t.opened && await t.close().catch(() => void 0), i && (r.openedByLibrary = t.opened, r.sessionEstablished = !1), e;
 	} finally {
 		r.lifecycleActive = !1;
 	}
