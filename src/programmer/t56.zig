@@ -98,14 +98,7 @@ pub fn readFuses(trans: transport.Transport, device: Device, kind: FuseKind, ite
 }
 
 pub fn writeFuses(trans: transport.Transport, device: Device, kind: FuseKind, items_count: u8, data: []const u8) Error!void {
-    var msg = [_]u8{0} ** packet.fuse_len;
-    if (data.len > msg.len - packet.short_command_len) return transport.Error.Io;
-    msg[0] = writeFuseCommand(kind);
-    msg[1] = device.protocol_id;
-    msg[2] = items_count;
-    endian.storeInt(msg[4..8], device.code_memory_size -| 0x38, .little);
-    @memcpy(msg[8 .. 8 + data.len], data);
-    try trans.send(&msg);
+    return t48.writeFuses(trans, device, kind, items_count, data);
 }
 
 pub fn getChipId(trans: transport.Transport, chip_id_bytes_count: u8) Error!ChipId {
@@ -224,14 +217,6 @@ fn readFuseCommand(kind: FuseKind) u8 {
         .user => command.read_user,
         .config => command.read_config,
         .lock => command.read_lock,
-    };
-}
-
-fn writeFuseCommand(kind: FuseKind) u8 {
-    return switch (kind) {
-        .user => command.write_user,
-        .config => command.write_config,
-        .lock => command.write_lock,
     };
 }
 

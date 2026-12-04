@@ -15,6 +15,14 @@ erase/write operations, and cancellation cleanup are never automatically replaye
 After a failed close, retain the connection and explicitly retry cleanup before
 reconnecting; a successful USB close does not clear hardware-cleanup quarantine.
 
+## Native Zig fuse writes
+
+Native Zig `t48.writeFuses` and `t56.writeFuses` accept data-bearing fuse
+writes. For configuration fuses the count specifies the number of words.
+For user and lock fuses it specifies bytes per word. Supply complete 1- or
+2-byte words within the 56-byte payload. The helpers reject empty writes,
+including the separate PLD security-bit command that carries no fuse data.
+
 ## Core types
 
 ```ts
