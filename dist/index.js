@@ -1003,8 +1003,10 @@ var O = (e) => typeof e == "object" && !!e && "then" in e && typeof e.then == "f
 			if (!t) throw new e("Device not found or unsupported by requested programmer.", "DeviceNotFound");
 			let i = vt(t, n.memory);
 			if (i === 0) throw new e("Selected memory region is empty.", "EmptyMemoryRegion");
-			await R(r);
-			let a = await bt(this.wasm, r, n.programmerKind, this.algorithmProvider), o = await yt(this.algorithmProvider, t, a), s = this.wasm.startReadROM({
+			await R(r), Y(n.signal);
+			let a = await bt(this.wasm, r, n.programmerKind, this.algorithmProvider);
+			Y(n.signal);
+			let o = await yt(this.algorithmProvider, t, a), s = this.wasm.startReadROM({
 				programmer: n.programmerKind,
 				device: n.device,
 				memory: n.memory,
@@ -1075,8 +1077,10 @@ var O = (e) => typeof e == "object" && !!e && "then" in e && typeof e.then == "f
 			if (n.erase && !t.canErase) throw new e("The selected device cannot be electrically erased. Externally erase and blank-check it, then write with erase: false.", "InvalidInput");
 			if (n.unprotectBefore && !t.supportsUnprotect) throw new e("The selected device does not support disabling protection before programming.", "ProtectionUnsupported");
 			if (n.protectAfter && !t.supportsProtect) throw new e("The selected device does not support enabling protection after programming.", "ProtectionUnsupported");
-			await R(r);
-			let a = await bt(this.wasm, r, n.programmerKind, this.algorithmProvider), o = await yt(this.algorithmProvider, t, a), s = this.wasm.startWriteROM({
+			await R(r), Y(n.signal);
+			let a = await bt(this.wasm, r, n.programmerKind, this.algorithmProvider);
+			Y(n.signal);
+			let o = await yt(this.algorithmProvider, t, a), s = this.wasm.startWriteROM({
 				programmer: dt(r, n.programmerKind),
 				device: n.device,
 				memory: n.memory,
