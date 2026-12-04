@@ -238,6 +238,20 @@ describe("WasmBridge", () => {
     expect(secondFake.mp_operation_destroy).toHaveBeenCalledExactlyOnceWith(1);
   });
 
+  it("quarantines when Wasm cannot safely send a cleanup command", async () => {
+    const fake = fakeExports();
+    fake.sequence = [1, 3];
+    vi.mocked(fake.mp_operation_abort).mockReturnValue(1);
+    const bridge = new WasmBridge(fake);
+    const onCleanupFailure = vi.fn();
+    const transfer = vi.fn(async () => { throw new Error("incomplete EP1 upload"); });
+
+    await expect(bridge.runOperation(startTestRead(bridge), transfer, { onCleanupFailure }))
+      .rejects.toMatchObject({ code: "WebUSBLifecycleFailed" });
+    expect(onCleanupFailure).toHaveBeenCalledOnce();
+    expect(transfer).toHaveBeenCalledTimes(1);
+  });
+
   it("reports cleanup failure when the abort transaction cannot be drained", async () => {
     const fake = fakeExports();
     fake.sequence = [1, 1];

@@ -347,8 +347,8 @@ export class WasmBridge {
         throw this.operationError(handle);
       }
     } catch (error) {
-      this.exports.mp_operation_abort(handle);
-      if (!(await this.drainCleanupBestEffort(handle, performTransfer))) {
+      const abortStatus = this.exports.mp_operation_abort(handle);
+      if (abortStatus !== 0 || !(await this.drainCleanupBestEffort(handle, performTransfer))) {
         try {
           options.onCleanupFailure?.();
         } catch {
