@@ -14,7 +14,7 @@ export function createAlgorithmXmlProvider(xml: string): AlgorithmProvider {
   }
   const cache = new Map<string, Promise<Uint8Array>>();
   return async (requirement) => {
-    const key = `${requirement.programmer}:${requirement.name}:${requirement.sha256}`;
+    const key = `${requirement.programmer}:${requirement.name}:${requirement.size}:${requirement.sha256}`;
     let pending = cache.get(key);
     if (!pending) {
       pending = decodeRequirement(xml, requirement);
