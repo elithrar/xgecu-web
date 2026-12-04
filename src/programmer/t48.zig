@@ -317,7 +317,11 @@ pub fn getChipId(trans: transport.Transport, chip_id_bytes_count: u8) Error!Chip
 pub fn spiAutodetect(trans: transport.Transport, package_pins: u8) Error!u32 {
     var msg = [_]u8{0} ** packet.begin_len;
     msg[0] = command.autodetect;
-    msg[8] = if (package_pins == 16) 1 else 0;
+    msg[8] = switch (package_pins) {
+        8 => 0,
+        16 => 1,
+        else => return transport.Error.Io,
+    };
     try trans.send(msg[0..10]);
     const received = try trans.recv(msg[0..packet.chip_id_len]);
     if (received < 5) return transport.Error.Io;

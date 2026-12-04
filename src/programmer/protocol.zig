@@ -199,3 +199,19 @@ test "T56 begin requires a non-empty algorithm bitstream" {
     try std.testing.expectError(Error.AlgorithmUnavailable, begin(std.testing.allocator, .t56, fake.transport(), device, null));
     try std.testing.expectError(Error.AlgorithmUnavailable, begin(std.testing.allocator, .t56, fake.transport(), device, &.{}));
 }
+
+test "SPI autodetect requires an eight- or sixteen-pin package before sending" {
+    inline for (.{ t48, t56 }) |backend| {
+        var fake = transport.FakeTransport.init(std.testing.allocator, &.{ 0, 0, 0xef, 0x40, 0x18 });
+        defer fake.deinit();
+
+        try std.testing.expectError(transport.Error.Io, backend.spiAutodetect(fake.transport(), 24));
+        try std.testing.expectEqual(@as(usize, 0), fake.send_calls);
+
+        for ([_]u8{ 8, 16 }, 0..) |pins, selector| {
+            fake.sent.clearRetainingCapacity();
+            try std.testing.expectEqual(@as(u32, 0xef4018), try backend.spiAutodetect(fake.transport(), pins));
+            try std.testing.expectEqualSlices(u8, &.{ 0x37, 0, 0, 0, 0, 0, 0, 0, @intCast(selector), 0 }, fake.sent.items);
+        }
+    }
+}
