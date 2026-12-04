@@ -252,7 +252,11 @@ export class BrowserXgecuWebUSB implements XgecuWebUSB {
         throw new XgecuWebUSBError("Pin-contact checking is unavailable for this device and programmer.", "PinCheckUnavailable");
       }
       await ensureReady(usbDevice);
-      const handle = this.wasm.startPinCheck({ programmer: programmerKind, device: deviceName });
+      const expected = expectedProgrammer(usbDevice, programmerKind);
+      if (expected !== "auto" && expected !== "t48") {
+        throw new XgecuWebUSBError("Pin-contact checking requires a T48.", "PinCheckUnavailable");
+      }
+      const handle = this.wasm.startPinCheck({ programmer: expected, device: deviceName });
       const bytes = await this.wasm.runOperation(handle, (transfer) => performWebUSBTransfer(usbDevice, transfer), {
         signal,
         onCleanupFailure: () => markProgrammerPoisoned(usbDevice)
@@ -473,7 +477,19 @@ function hasT48ReadEndpoints(alternate: Parameters<typeof hasProgrammerEndpoints
   );
 }
 
-function programmerForEndpoints(device: USBDeviceLike, requested: ProgrammerKind, operation: "read" | "write"): ProgrammerKind {
+// Bind each operation's system-info check to the model already established for
+// this open session. T48 and T56 share a product ID and require a protocol probe.
+function expectedProgrammer(device: USBDeviceLike, requested: ProgrammerKind): ProgrammerKind {
+  const isT76 = device.productId === T76_PRODUCT_ID;
+  const known = isT76 ? "t76" : stateFor(device).detectedProgrammer;
+  if (requested === "auto") return known ?? "auto";
+  if ((requested === "t76") !== isT76 || (known !== undefined && known !== requested)) {
+    throw new XgecuWebUSBError("The programmer identity and requested model disagree.", "ProgrammerMismatch");
+  }
+  return requested;
+}
+
+function programmerForEndpoints(device: USBDeviceLike, requestedKind: ProgrammerKind, operation: "read" | "write"): ProgrammerKind {
   // Minimal transport adapters may omit descriptors. Browser WebUSB supplies
   // them, so recheck the active alternate after all asynchronous setup.
   const configuration = device.configuration;
@@ -481,9 +497,7 @@ function programmerForEndpoints(device: USBDeviceLike, requested: ProgrammerKind
     throw new XgecuWebUSBError("The programmer USB configuration changed before the operation.", "WebUSBLifecycleFailed");
   }
   const isT76 = device.productId === T76_PRODUCT_ID;
-  if (requested !== "auto" && (requested === "t76") !== isT76) {
-    throw new XgecuWebUSBError("USB identity and requested programmer model disagree.", "ProgrammerMismatch");
-  }
+  const requested = expectedProgrammer(device, requestedKind);
   if (!configuration.interfaces) return requested;
   const alternate = configuration.interfaces.find((entry) => entry.interfaceNumber === INTERFACE_NUMBER)?.alternate;
   if (alternate && hasProgrammerEndpoints(alternate, device.productId)) return isT76 ? "t76" : requested;

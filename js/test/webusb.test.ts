@@ -212,6 +212,66 @@ describe("BrowserXgecuWebUSB", () => {
     }
   });
 
+  it.each(["read", "write", "contacts"] as const)(
+    "blocks %s when the operation-time model contradicts a T56 probe",
+    async (operation) => {
+      const device = new FakeDevice();
+      const t56 = new Uint8Array(80);
+      t56[4] = 1;
+      t56[6] = 6;
+      const t48 = t56.slice();
+      t48[6] = 7;
+      device.in = [t56, t48];
+      vi.stubGlobal("fetch", async () => new Response(readFileSync(new URL("../../dist/xgecu_web.wasm", import.meta.url))));
+      try {
+        const api = await createProgrammer({ usb: fakeUsb(device) });
+        const programmer = await api.connectProgrammer(device);
+        try {
+          expect(await api.identifyProgrammer(programmer)).toBe("t56");
+          const options = { programmer, device: "AT28C64B" };
+          const run = operation === "read" ? api.readROM(options)
+            : operation === "write" ? api.writeROM({ ...options, data: new Uint8Array(8192) })
+            : api.checkPinContacts(options);
+          await expect(run).rejects.toMatchObject({
+            code: operation === "contacts" ? "PinCheckUnavailable" : "ProgrammerMismatch",
+          });
+          expect(device.out.every(({ endpoint, data }) => endpoint === 1 && data[0] === 0)).toBe(true);
+        } finally {
+          await programmer.close();
+        }
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    }
+  );
+
+  it.each(["read", "contacts"] as const)(
+    "blocks a T48 %s on the T76 USB product ID",
+    async (operation) => {
+      const device = new FakeDevice();
+      device.productId = 0x1a86;
+      const response = new Uint8Array(80);
+      response[4] = 1;
+      response[6] = 7;
+      device.in = [response];
+      vi.stubGlobal("fetch", async () => new Response(readFileSync(new URL("../../dist/xgecu_web.wasm", import.meta.url))));
+      try {
+        const api = await createProgrammer({ usb: fakeUsb(device) });
+        const programmer = await api.connectProgrammer(device);
+        try {
+          const options = { programmer, programmerKind: "t48" as const, device: "AT28C64B" };
+          await expect(operation === "read" ? api.readROM(options) : api.checkPinContacts(options))
+            .rejects.toMatchObject({ code: "ProgrammerMismatch" });
+          expect(device.out).toHaveLength(0);
+        } finally {
+          await programmer.close();
+        }
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    }
+  );
+
   it("browses the catalog without WebUSB and rejects hardware access when unavailable", async () => {
     vi.stubGlobal("navigator", {});
     try {
@@ -674,7 +734,7 @@ describe("BrowserXgecuWebUSB", () => {
     expect(identifyProgrammer).toHaveBeenCalledOnce();
     expect(provider).toHaveBeenCalledWith(requirement);
     expect(startReadROM).toHaveBeenCalledWith(expect.objectContaining({
-      programmer: "auto",
+      programmer: "t56",
       t56Algorithm: new Uint8Array([1, 2, 3])
     }));
   });
