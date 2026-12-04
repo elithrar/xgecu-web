@@ -687,12 +687,13 @@ fn completeTransfer(op: *Operation, data: []const u8) !void {
             op.programmer = info.programmer;
             op.descriptor = op.device.descriptor(info.programmer);
             const protocol_capabilities = capabilities.forProgrammer(info.programmer) orelse return error.UnsupportedProgrammer;
-            try validateOperationAlgorithm(op);
             if (op.kind == .pin_check) {
                 if (!protocol_capabilities.supports_pin_check or !validPinCheck(op.device)) return error.PinCheckUnavailable;
                 op.state = .send_pin_reset;
                 return;
-            } else if (op.kind == .read) {
+            }
+            try validateOperationAlgorithm(op);
+            if (op.kind == .read) {
                 const size = memorySize(op.device, op.memory);
                 if (size == 0) return error.EmptyMemoryRegion;
                 op.data = try allocator().alloc(u8, size);
@@ -1738,6 +1739,23 @@ test "Wasm system info probe requests the full response buffer" {
     };
 
     try expectNextTransfer(&op, .in, endpoints.command, packet.system_info_response_len);
+}
+
+test "auto-detected T56 pin check reports the unsupported capability before algorithm validation" {
+    const device = try catalog.find("AT28C64B", .auto);
+    var op = Operation{
+        .kind = .pin_check,
+        .requested_programmer = .auto,
+        .device = device,
+        .descriptor = device.descriptor(.t48),
+        .memory = .code,
+        .state = .recv_info,
+    };
+    var info = [_]u8{0} ** packet.system_info_response_min_len;
+    info[4] = 1;
+    info[6] = 6;
+
+    try std.testing.expectError(error.PinCheckUnavailable, completeTransfer(&op, &info));
 }
 
 test "T48 Wasm pin check resets drivers and reports device pins" {
