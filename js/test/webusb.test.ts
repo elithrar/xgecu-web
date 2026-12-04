@@ -892,6 +892,33 @@ describe("BrowserXgecuWebUSB", () => {
     }
   );
 
+  it("retries a failed setup rollback release when the existing wrapper closes", async () => {
+    const device = new FakeDevice();
+    device.opened = true;
+    const endpoints = [1, 2].flatMap((endpointNumber) => (["in", "out"] as const).map((direction) => ({
+      endpointNumber, direction, type: "bulk" as const
+    })));
+    const usable = { alternateSetting: 1, endpoints };
+    const idle = { alternateSetting: 0, endpoints: [] };
+    const usbInterface = { interfaceNumber: 0, alternate: usable, alternates: [idle, usable] };
+    device.configuration = { configurationValue: 1, interfaces: [usbInterface] };
+    const api = new BrowserXgecuWebUSB(fakeWasm(), fakeUsb(device));
+    const connection = await api.connectProgrammer(device);
+
+    await device.selectAlternateInterface(0, 0);
+    device.selectAlternateInterface.mockRejectedValueOnce(new Error("alternate unavailable"));
+    device.releaseInterface.mockRejectedValueOnce(new Error("release failed"));
+    await expect(api.readROM({ programmer: connection, device: "AT28C64B" })).rejects.toMatchObject({
+      code: "WebUSBLifecycleFailed"
+    });
+    expect(device.releaseInterface).toHaveBeenCalledTimes(1);
+    expect(device.out).toHaveLength(0);
+
+    await connection.close();
+    expect(device.releaseInterface).toHaveBeenCalledTimes(2);
+    expect(device.opened).toBe(true);
+  });
+
   it("does not take ownership of an externally opened device when setup fails", async () => {
     const device = new FakeDevice();
     device.opened = true;

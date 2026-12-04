@@ -438,8 +438,14 @@ async function openAndClaim(device: USBDeviceLike, forOperation = false): Promis
     await ensureEndpointAlternate(device);
     state.session = "established";
   } catch (error) {
-    if (state.claimed) await device.releaseInterface?.(INTERFACE_NUMBER).catch(() => undefined);
-    state.claimed = false;
+    if (state.claimed) {
+      try {
+        await device.releaseInterface?.(INTERFACE_NUMBER);
+        state.claimed = false;
+      } catch {
+        // Keep the outstanding claim for close or reconnect to release.
+      }
+    }
     if (openedHere && device.opened) await device.close().catch(() => undefined);
     if (openedHere) {
       // A rejected close does not transfer ownership back to the caller.
