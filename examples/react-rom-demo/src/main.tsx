@@ -142,6 +142,7 @@ function App() {
     setBackup(null);
     setWriteImage(null);
     setConfirmWrite(false);
+    setSkipIdCheck(false);
   }, [selectedDevice]);
 
   async function connect() {
@@ -173,6 +174,7 @@ function App() {
       connectionSequence.current += 1;
       programmerRef.current = connection;
       setProgrammer(connection);
+      setSkipIdCheck(false);
       pendingConnection.current = null;
       setFailedContactTargets(new Set());
       setBackup(null);
