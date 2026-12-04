@@ -1,6 +1,6 @@
 {
   "name": "xgecu-web",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Browser WebUSB API for programming ROMs with XGecu T48/T56/T76 programmers.",
   "type": "module",
   "license": "Apache-2.0",

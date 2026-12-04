@@ -13,21 +13,21 @@ Native T48 and T56 [fuse writes](docs/api.md#native-zig-fuse-writes) require a c
 Install the tagged release directly from GitHub until the package is published to the npm registry. Run one of these commands from your application's root:
 
 ```sh
-npm install "github:elithrar/xgecu-web#v0.1.0"
+npm install "github:elithrar/xgecu-web#v0.1.1"
 ```
 
 ```sh
-pnpm add "github:elithrar/xgecu-web#v0.1.0"
+pnpm add "github:elithrar/xgecu-web#v0.1.1"
 ```
 
-Both commands add `xgecu-web` to your application's dependencies and pin it to the `v0.1.0` tag.
+Both commands add `xgecu-web` to your application's dependencies and pin it to the `v0.1.1` tag.
 
 ## Build from source
 
 Building requires Node.js 22, pnpm 9.15.4, and Zig 0.16.0. To build the tagged release:
 
 ```sh
-git clone --branch v0.1.0 --depth 1 https://github.com/elithrar/xgecu-web.git
+git clone --branch v0.1.1 --depth 1 https://github.com/elithrar/xgecu-web.git
 cd xgecu-web
 corepack enable
 pnpm install --frozen-lockfile
