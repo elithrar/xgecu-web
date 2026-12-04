@@ -164,7 +164,8 @@ export class BrowserXgecuWebUSB implements XgecuWebUSB {
 
   async identifyProgrammer(programmer: ProgrammerConnection): Promise<Exclude<ProgrammerKind, "auto">> {
     validateConnection(programmer);
-    if (!programmer.opened) {
+    // Let ensureReady invalidate an established session when USB has closed.
+    if (!programmer.opened && !stateFor(programmer.device).sessionEstablished) {
       throw new XgecuWebUSBError("The programmer connection is not open.", "WebUSBLifecycleFailed");
     }
     const device = programmer.device;
