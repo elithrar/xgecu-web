@@ -14,7 +14,7 @@ queries system information without starting a chip transaction; it does not infe
 the model from a product name or the shared T48/T56 USB ID.
 
 The high-level browser API serializes operations per physical programmer. A second `identifyProgrammer`, `checkPinContacts`, `readROM`, or `writeROM` call on the same device, or an attempt to close its connection during an operation, throws `XgecuWebUSBError` with `code === "OperationInProgress"` until the first operation completes.
-An unexpected device close or physical disconnect invalidates the active connection for programmer operations. Reconnect explicitly before writing so applications can invalidate stale backups and confirmations.
+An unexpected device close or physical disconnect invalidates the active connection for programmer operations. Reconnect explicitly before writing so applications can invalidate stale backups and confirmations. When the API observes that a session has closed, reconnecting creates a new session. Wrappers from the lost session cannot operate on or close the new session.
 
 Endpoint mapping:
 
