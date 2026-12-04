@@ -6,8 +6,8 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
 const [repo, algorithmDirectory, mode = "success"] = process.argv.slice(2);
-if (!repo || !algorithmDirectory || !["success", "abort", "overcurrent", "wrong-id", "verify"].includes(mode)) {
-  throw Error("Usage: node t56-fixture.mjs CHECKOUT ALGORITHM_DIR [success|abort|overcurrent|wrong-id|verify]");
+if (!repo || !algorithmDirectory || !["success", "abort", "overcurrent", "wrong-id", "verify", "short-read", "blank", "page-status"].includes(mode)) {
+  throw Error("Usage: node t56-fixture.mjs CHECKOUT ALGORITHM_DIR [success|abort|overcurrent|wrong-id|verify|short-read|blank|page-status]");
 }
 const catalog = JSON.parse(await readFile(join(repo, "data/catalog.json"), "utf8"));
 const binary = await readFile(join(repo, "dist/xgecu_web.wasm"));
@@ -42,7 +42,7 @@ async function simulate(device) {
   assert.ok(handle);
 
   let opcode, address, length, payload;
-  let uploaded = false, finished = false;
+  let uploaded = false, finished = false, statusDue = false;
   let begin = 0, end = 0, erases = 0, blank = 0, verify = 0, pages = 0, status = 0, ids = 0;
   for (let step = 0; step < 100000; step++) {
     const kind = wasm.mp_operation_next(handle);
@@ -68,17 +68,22 @@ async function simulate(device) {
         assert.equal(address, pages * pageSize);
         memory.set(bytes, address);
         pages++;
+        statusDue = true;
         payload = undefined;
       } else {
         const view = new DataView(bytes.buffer, bytes.byteOffset, count);
         opcode = bytes[0];
+        if (statusDue) {
+          assert.equal(opcode, 0x39, "expected a status request after BEGIN, read, or page write");
+          statusDue = false;
+        }
         if (count >= 8) {
           length = view.getUint16(2, true);
           address = view.getUint32(4, true);
         }
         switch (opcode) {
           case 0x00: break;
-          case 0x03: assert.ok(uploaded); assert.equal(count, 64); begin++; break;
+          case 0x03: assert.ok(uploaded); assert.equal(count, 64); begin++; statusDue = true; break;
           case 0x04: assert.equal(count, 8); end++; break;
           case 0x05: ids++; break;
           case 0x0c: assert.equal(length, pageSize); payload = "page"; break;
@@ -107,7 +112,13 @@ async function simulate(device) {
       } else if (opcode === 0x0d) {
         assert.equal(count, length + 16);
         assert.equal(address, pages ? verify : blank);
-        response = memory.slice(address, address + length);
+        // Alternate normal and firmware-slop lengths while comparing only requested data.
+        const slop = address % 128 === 0 ? 1 : 0;
+        response = new Uint8Array(length + slop);
+        response.set(memory.subarray(address, address + length));
+        if (mode === "short-read") response = response.subarray(0, length - 1);
+        if (mode === "blank" && !pages) response[0] = 0;
+        statusDue = response.length >= length;
         if (pages) {
           verify += length;
           if (mode === "verify" && verify === memory.length) response[length - 1] ^= 1;
@@ -115,6 +126,7 @@ async function simulate(device) {
       } else {
         assert.ok(opcode === 0x39 || opcode === 0x0e);
         if (mode === "overcurrent") response[12] = 1;
+        if (mode === "page-status" && pages === 1) response[0] = 1;
       }
     }
     const ptr = response ? copy(response) : 0;
@@ -123,9 +135,11 @@ async function simulate(device) {
     if (rc !== 0) {
       const err = new TextDecoder().decode(new Uint8Array(wasm.memory.buffer,
         wasm.mp_operation_error_ptr(handle), wasm.mp_operation_error_len(handle)));
-      const expected = { overcurrent: "Overcurrent", "wrong-id": "ChipIdMismatch", verify: "VerifyFailed" }[mode];
+      const expected = { overcurrent: "Overcurrent", "wrong-id": "ChipIdMismatch", verify: "VerifyFailed", "short-read": "ShortRead", blank: "TargetNotBlank", "page-status": "ProgrammerStatusError" }[mode];
       assert.ok(expected && err.includes(expected), err);
-      if (mode !== "verify") assert.equal(erases + pages, 0);
+      if (mode === "overcurrent" || mode === "wrong-id") assert.equal(erases + pages, 0);
+      if (mode === "blank" || mode === "short-read") assert.equal(pages, 0);
+      if (mode === "page-status") assert.equal(pages, 1);
       assert.equal(wasm.mp_operation_abort(handle), 0);
       assert.equal(wasm.mp_operation_next(handle), 1);
       assert.equal(new Uint8Array(wasm.memory.buffer)[wasm.mp_transfer_ptr(handle)], 4);
