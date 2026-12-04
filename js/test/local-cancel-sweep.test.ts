@@ -1,7 +1,8 @@
 /// <reference types="node" />
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
-import { WasmBridge, type UsbTransfer, type WasmExports } from "../src/wasm";
+import { expect, it } from "vitest";
+import { WasmBridge, type UsbTransfer } from "../../dist/index.js";
+import type { WasmExports } from "../src/wasm";
 
 // Exercise the shipped Wasm catalog and operation engine, with USB simulated.
 // This is not a physical chip model or evidence of electrical qualification.
