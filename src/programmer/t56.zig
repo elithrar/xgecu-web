@@ -125,6 +125,7 @@ pub fn getChipId(trans: transport.Transport, chip_id_bytes_count: u8) Error!Chip
     return .{ .id_type = id_type, .value = value };
 }
 
+/// The caller must first load the SPI25F11 (8-pin) or SPI25F21 (16-pin) algorithm.
 pub fn spiAutodetect(trans: transport.Transport, package_pins: u8) t48.Error!u32 {
     return t48.spiAutodetect(trans, package_pins);
 }

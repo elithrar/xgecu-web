@@ -313,7 +313,11 @@ pub fn getChipId(trans: transport.Transport, chip_id_bytes_count: u8) Error!Chip
 pub fn spiAutodetect(trans: transport.Transport, package_pins: u8) Error!u32 {
     var msg = [_]u8{0} ** packet.begin_len;
     msg[0] = command.autodetect;
-    msg[8] = if (package_pins == 16) 1 else 0;
+    msg[8] = switch (package_pins) {
+        8 => 0,
+        16 => 1,
+        else => return transport.Error.Io,
+    };
     try trans.send(msg[0..10]);
     const received = try trans.recv(msg[0..packet.chip_id_len]);
     if (received < 5) return transport.Error.Io;
@@ -622,10 +626,15 @@ test "SPI autodetect sends package type and decodes 24-bit ID" {
     var fake = transport.FakeTransport.init(std.testing.allocator, &response);
     defer fake.deinit();
 
+    try std.testing.expectError(transport.Error.Io, spiAutodetect(fake.transport(), 28));
+    try std.testing.expectEqual(@as(usize, 0), fake.send_calls);
+
     const id = try spiAutodetect(fake.transport(), 16);
     try std.testing.expectEqual(@as(u8, command.autodetect), fake.sent.items[0]);
     try std.testing.expectEqual(@as(u8, 1), fake.sent.items[8]);
     try std.testing.expectEqual(@as(u32, 0xef4017), id);
+    try std.testing.expectEqual(id, try spiAutodetect(fake.transport(), 8));
+    try std.testing.expectEqual(@as(u8, 0), fake.sent.items[10 + 8]);
 }
 
 test "erase sends T48 erase packet and consumes response" {
