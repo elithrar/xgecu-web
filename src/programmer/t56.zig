@@ -14,6 +14,7 @@ const packet = protocol_bytes.packet;
 
 pub const Error = transport.Error || error{
     Overcurrent,
+    T56WriteInterrupted,
     ProgrammerStatusError,
 };
 
@@ -80,11 +81,14 @@ pub fn writeBlock(trans: transport.Transport, device: Device, kind: model.Memory
     msg[0] = writeCommand(kind);
     endian.storeInt(msg[2..4], data.len, .little);
     endian.storeInt(msg[4..8], address, .little);
-    try trans.send(&msg);
+    // Both transfers use EP1. On failure it is unsafe to issue END because
+    // the programmer may still expect raw page data.
+    errdefer trans.close();
+    trans.send(&msg) catch return Error.T56WriteInterrupted;
 
     var buffer = [_]u8{0} ** packet.t56_padded_write_payload_max;
     @memcpy(buffer[0..data.len], data);
-    try trans.send(buffer[0..device.write_buffer_size]);
+    trans.send(buffer[0..device.write_buffer_size]) catch return Error.T56WriteInterrupted;
 }
 
 pub fn readFuses(trans: transport.Transport, device: Device, kind: FuseKind, items_count: u8, out: []u8) Error!void {
@@ -560,4 +564,16 @@ test "read and write T56 JEDEC rows" {
     try std.testing.expectEqual(@as(u8, 8), fake.sent.items[12]);
     try std.testing.expectEqual(@as(u8, 4), fake.sent.items[13]);
     try std.testing.expectEqualSlices(u8, &.{ 0xab, 0xcd }, fake.sent.items[16..18]);
+}
+
+test "T56 write frame failure closes the transport" {
+    const device = @import("../catalog/catalog.zig").devices[0].descriptor(.t56);
+    for ([_]usize{ 1, 2 }) |failed_send| {
+        var fake = transport.FakeTransport.init(std.testing.allocator, &.{});
+        defer fake.deinit();
+        fake.short_send_call = failed_send;
+        try std.testing.expectError(Error.T56WriteInterrupted, writeBlock(fake.transport(), device, .code, 0, &.{0xa5}));
+        try std.testing.expectEqual(@as(usize, 1), fake.close_count);
+        try std.testing.expectEqual(failed_send, fake.send_calls);
+    }
 }

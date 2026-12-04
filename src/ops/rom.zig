@@ -248,7 +248,10 @@ pub fn writeROM(
     const chunk_size = @max(@as(usize, descriptor.write_buffer_size), 1);
     while (offset < data.len) {
         const len = @min(chunk_size, data.len - offset);
-        try protocol.writeBlock(allocator, info.programmer, trans, descriptor, options.memory, @intCast(offset), data.len, data[offset .. offset + len]);
+        protocol.writeBlock(allocator, info.programmer, trans, descriptor, options.memory, @intCast(offset), data.len, data[offset .. offset + len]) catch |err| {
+            if (err == error.T56WriteInterrupted) protocol_open = false;
+            return err;
+        };
         if (capabilities.forProgrammer(info.programmer).?.status_after_write_block) {
             const status = try protocol.requestStatus(info.programmer, trans);
             if (status.overcurrent != 0) return Error.Overcurrent;
