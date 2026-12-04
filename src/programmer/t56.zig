@@ -24,7 +24,7 @@ pub const ChipId = t48.ChipId;
 pub const JedecRow = t48.JedecRow;
 
 pub fn uploadBitstream(trans: transport.Transport, bitstream: []const u8) Error!void {
-    if (bitstream.len > std.math.maxInt(u32)) return transport.Error.Io;
+    if (bitstream.len == 0 or bitstream.len > std.math.maxInt(u32)) return transport.Error.Io;
     var msg = [_]u8{0} ** packet.bitstream_header_len;
     msg[0] = command.write_bitstream;
     endian.storeInt(msg[4..8], bitstream.len, .little);
@@ -546,4 +546,14 @@ test "read and write T56 JEDEC rows" {
     try std.testing.expectEqual(@as(u8, 8), fake.sent.items[12]);
     try std.testing.expectEqual(@as(u8, 4), fake.sent.items[13]);
     try std.testing.expectEqualSlices(u8, &.{ 0xab, 0xcd }, fake.sent.items[16..18]);
+}
+
+test "T56 begin rejects an empty bitstream before any USB transfer" {
+    const device = @import("../catalog/catalog.zig").devices[0].descriptor(.t56);
+    var status = [_]u8{0} ** packet.status_len;
+    var fake = transport.FakeTransport.init(std.testing.allocator, &status);
+    defer fake.deinit();
+
+    try std.testing.expectError(Error.Io, beginTransaction(fake.transport(), device, &.{}));
+    try std.testing.expectEqual(@as(usize, 0), fake.send_calls);
 }
