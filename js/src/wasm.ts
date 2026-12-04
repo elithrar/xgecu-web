@@ -293,13 +293,28 @@ export class WasmBridge {
         lastProgress.total === progress.total
       ) return;
       lastProgress = progress;
-      await options.onProgress(progress);
+      const pending = options.onProgress(progress);
+      const signal = options.signal;
+      if (!pending || !signal) return pending;
+      // Only interrupt application callbacks. In-flight USB transfers must finish
+      // before the ABI can decide which hardware cleanup is required.
+      let onAbort!: () => void;
+      const aborted = new Promise<never>((_, reject) => {
+        onAbort = () => reject(operationAborted());
+        signal.addEventListener("abort", onAbort, { once: true });
+        if (signal.aborted) onAbort();
+      });
+      try {
+        await Promise.race([pending, aborted]);
+      } finally {
+        signal.removeEventListener("abort", onAbort);
+      }
     };
 
     try {
       for (;;) {
         if (options.signal?.aborted) {
-          throw new XgecuWebUSBError("Operation aborted.", "OperationAborted");
+          throw operationAborted();
         }
         const kind = this.exports.mp_operation_next(handle);
         if (kind === 0) {
@@ -463,6 +478,10 @@ export class WasmBridge {
     }
     return false;
   }
+}
+
+function operationAborted(): XgecuWebUSBError {
+  return new XgecuWebUSBError("Operation aborted.", "OperationAborted");
 }
 
 function requireBoolean(value: unknown, name: string): asserts value is boolean {

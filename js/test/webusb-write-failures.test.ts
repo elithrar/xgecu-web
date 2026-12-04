@@ -56,6 +56,44 @@ function simulatedT48(fault: "erase" | "write" | "abort" | "cleanup", controller
 afterEach(() => vi.unstubAllGlobals());
 
 describe("write failures through the public API", () => {
+  it("ends the active transaction when aborted during an asynchronous progress callback", async () => {
+    vi.stubGlobal("fetch", async () => new Response(readFileSync(new URL("../../dist/xgecu_web.wasm", import.meta.url))));
+    const controller = new AbortController();
+    const fake = simulatedT48("abort", controller);
+    const api = await createProgrammer({ usb: {
+      getDevices: async () => [fake.device], requestDevice: async () => fake.device
+    } });
+    const programmer = await api.requestProgrammer();
+    let callbackStarted!: () => void;
+    let releaseCallback!: () => void;
+    const started = new Promise<void>(resolve => { callbackStarted = resolve; });
+    const pending = new Promise<void>(resolve => { releaseCallback = resolve; });
+    const write = api.writeROM({
+      programmer, programmerKind: "t48", device: "W27C257@DIP28",
+      data: new Uint8Array(32768).fill(0x5a), erase: true, verify: true,
+      signal: controller.signal,
+      onProgress: () => {
+        if (fake.commands.includes(0x03)) {
+          callbackStarted();
+          return pending;
+        }
+      },
+    });
+    const result = write.catch(error => error);
+    try {
+      await started;
+      controller.abort();
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(fake.commands.at(-1)).toBe(0x04);
+      expect(fake.programmingBlocks()).toBe(0);
+      expect(await result).toMatchObject({ code: "OperationAborted" });
+    } finally {
+      releaseCallback();
+      await result;
+      await programmer.close();
+    }
+  });
+
   it.each(["erase", "write", "abort", "cleanup"] as const)(
     "does not replay a partially completed operation after %s failure",
     async (fault) => {
