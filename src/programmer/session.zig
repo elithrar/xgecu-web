@@ -26,7 +26,7 @@ pub const SystemInfo = struct {
     firmware_string: [11]u8,
     device_code: [8]u8,
     serial_number: [24]u8,
-    manufacture_date: [16]u8 = [_]u8{0} ** 16,
+    manufacture_date: [16]u8 = @splat(0),
     hardware: u8 = 0,
     voltage: f32 = 0,
     speed: u8 = 0,
@@ -48,10 +48,10 @@ pub const Session = struct {
 };
 
 pub fn getSystemInfo(trans: transport.Transport) !SystemInfo {
-    var request = [_]u8{0} ** packet.system_info_request_len;
+    var request: [packet.system_info_request_len]u8 = @splat(0);
     try trans.send(&request);
 
-    var msg = [_]u8{0} ** packet.system_info_response_len;
+    var msg: [packet.system_info_response_len]u8 = @splat(0);
     const received = try trans.recv(&msg);
     return parseSystemInfo(msg[0..received]) orelse error.UnsupportedProgrammer;
 }
@@ -65,8 +65,8 @@ pub fn parseSystemInfo(msg: []const u8) ?SystemInfo {
         .status = .unknown,
         .firmware = @intCast(endian.loadInt(msg[4..6], .little)),
         .firmware_string = firmwareString(0, msg[5], msg[4]),
-        .device_code = [_]u8{0} ** 8,
-        .serial_number = [_]u8{0} ** 24,
+        .device_code = @splat(0),
+        .serial_number = @splat(0),
     };
 
     switch (version) {
@@ -103,14 +103,14 @@ pub fn parseSystemInfo(msg: []const u8) ?SystemInfo {
 }
 
 fn firmwareString(hw: u8, major: u8, minor: u8) [11]u8 {
-    var out = [_]u8{0} ** 11;
+    var out: [11]u8 = @splat(0);
     const text = std.fmt.bufPrint(&out, "{d:0>2}.{d}.{d:0>2}", .{ hw, major, minor }) catch unreachable;
     @memset(out[text.len..], 0);
     return out;
 }
 
 test "parse T56 system info" {
-    var msg = [_]u8{0} ** 80;
+    var msg: [80]u8 = @splat(0);
     msg[4] = 34;
     msg[5] = 12;
     msg[6] = mp_t56;
@@ -131,7 +131,7 @@ test "parse T56 system info" {
 }
 
 test "parse T76 system info with millivolt scaling" {
-    var msg = [_]u8{0} ** 80;
+    var msg: [80]u8 = @splat(0);
     msg[4] = 13;
     msg[5] = 1;
     msg[6] = mp_t76;
@@ -147,7 +147,7 @@ test "parse T76 system info with millivolt scaling" {
 }
 
 test "parse 63-byte T48 system info response" {
-    var msg = [_]u8{0} ** packet.system_info_response_min_len;
+    var msg: [packet.system_info_response_min_len]u8 = @splat(0);
     msg[4] = 1;
     msg[5] = 2;
     msg[6] = mp_t48;
@@ -164,13 +164,13 @@ test "parse 63-byte T48 system info response" {
 }
 
 test "reject system info shorter than required fields" {
-    var msg = [_]u8{0} ** (packet.system_info_response_min_len - 1);
+    var msg: [packet.system_info_response_min_len - 1]u8 = @splat(0);
     msg[6] = mp_t48;
     try std.testing.expectEqual(@as(?SystemInfo, null), parseSystemInfo(&msg));
 }
 
 test "parse system info tolerates maximum scalar fields" {
-    var msg = [_]u8{0xff} ** packet.system_info_response_min_len;
+    var msg: [packet.system_info_response_min_len]u8 = @splat(0xff);
     msg[4] = 255;
     msg[5] = 255;
     msg[6] = mp_t48;
@@ -181,7 +181,7 @@ test "parse system info tolerates maximum scalar fields" {
 }
 
 test "session sends system-info request through transport" {
-    var msg = [_]u8{0} ** 80;
+    var msg: [80]u8 = @splat(0);
     msg[4] = 1;
     msg[5] = 2;
     msg[6] = mp_t48;
@@ -196,7 +196,7 @@ test "session sends system-info request through transport" {
     const session = try Session.open(fake.transport());
     defer session.close();
 
-    try std.testing.expectEqualSlices(u8, &[_]u8{0} ** 5, fake.sent.items);
+    try std.testing.expectEqualSlices(u8, &@as([5]u8, @splat(0)), fake.sent.items);
     try std.testing.expectEqual(model.Programmer.t48, session.info.programmer);
     try std.testing.expectEqual(@as(u8, 0), session.info.external_power);
 }

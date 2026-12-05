@@ -157,7 +157,7 @@ pub fn algorithmName(buffer: []u8, programmer: model.Programmer, device: anytype
 test "protocol rejects unsupported programmer at dispatch boundary" {
     var fake = transport.FakeTransport.init(std.testing.allocator, &.{});
     defer fake.deinit();
-    var out = [_]u8{0} ** 1;
+    var out: [1]u8 = @splat(0);
     const descriptor: t48.Device = .{
         .protocol_id = 0,
         .variant = 0,

@@ -23,5 +23,8 @@ pub const rom = @import("ops/rom.zig");
 pub const wasm = @import("wasm/abi.zig");
 
 test {
-    @import("std").testing.refAllDecls(@This());
+    const testing = @import("std").testing;
+    testing.refAllDecls(@This());
+    testing.refAllDecls(core);
+    testing.refAllDecls(programmer);
 }

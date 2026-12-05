@@ -46,6 +46,12 @@ export class WebUSBTransferError extends XgecuWebUSBError {
   }
 }
 
+export function assertUsbResponseLength(endpoint: number, requested: number, received: number): void {
+  if (received > requested) {
+    throw new WebUSBTransferError(`USB transferIn(${endpoint}) returned ${received} bytes for a ${requested}-byte request.`);
+  }
+}
+
 export function xgecuErrorFromUnknown(cause: unknown, fallback = "XGecu operation failed."): XgecuWebUSBError {
   if (cause instanceof XgecuWebUSBError) return cause;
   if (cause instanceof Error) return new XgecuWebUSBError(cause.message || fallback, "Unknown", cause);

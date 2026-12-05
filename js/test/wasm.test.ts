@@ -69,6 +69,15 @@ describe("WasmBridge", () => {
     await expect(bridge.identifyProgrammer(async () => undefined)).rejects.toMatchObject({ code: "UnsupportedProgrammer" });
   });
 
+  it("rejects excess system-info bytes before passing them to Wasm", async () => {
+    const fake = fakeExports();
+    const bridge = new WasmBridge(fake);
+    await expect(bridge.identifyProgrammer(async (transfer) =>
+      transfer.direction === "in" ? new Uint8Array(transfer.length + 1) : undefined
+    )).rejects.toMatchObject({ code: "WebUSBTransferFailed" });
+    expect(fake.mp_programmer_from_system_info).not.toHaveBeenCalled();
+  });
+
   it("surfaces start-operation errors from Wasm", () => {
     const fake = fakeExports();
     fake.error = "device not found";
@@ -264,6 +273,44 @@ describe("WasmBridge", () => {
 
     expect(onCleanupFailure).toHaveBeenCalledOnce();
     expect(fake.mp_operation_destroy).toHaveBeenCalledWith(1);
+  });
+
+  it.each([false, true])("rejects oversized IN data (during cleanup: %s)", async (duringCleanup) => {
+    const fake = fakeExports();
+    fake.sequence = duringCleanup ? [1, 2, 3] : [2, 3];
+    fake.inLength = 8;
+    const bridge = new WasmBridge(fake);
+    const onCleanupFailure = vi.fn();
+    const run = bridge.runOperation(startTestRead(bridge), async (transfer) => {
+      if (transfer.direction === "out") throw new Error("initial OUT failed");
+      return new Uint8Array(transfer.length + 1);
+    }, { onCleanupFailure });
+
+    await expect(run).rejects.toMatchObject({ code: duringCleanup ? "WebUSBLifecycleFailed" : "WebUSBTransferFailed" });
+    expect(onCleanupFailure).toHaveBeenCalledTimes(duringCleanup ? 1 : 0);
+    expect(fake.completedIn).toHaveLength(0);
+    expect(fake.mp_operation_destroy).toHaveBeenCalledExactlyOnceWith(1);
+  });
+
+  it("quarantines a cleanup transfer when USB succeeds but Wasm rejects its acknowledgment", async () => {
+    const fake = fakeExports();
+    fake.sequence = [1, 1, 2, 3];
+    fake.inLength = 8;
+    vi.mocked(fake.mp_operation_complete).mockImplementation((_handle, status, _ptr, length) =>
+      status !== 0 || length > 0 ? 1 : 0
+    );
+    const bridge = new WasmBridge(fake);
+    const onCleanupFailure = vi.fn();
+    const originalError = new Error("USB write failed");
+    const transfer = vi.fn(async (request: UsbTransfer) => {
+      if (request.direction === "in") return Uint8Array.of(0, 1, 0, 0, 0, 0, 0, 0);
+    }).mockRejectedValueOnce(originalError);
+
+    await expect(bridge.runOperation(startTestRead(bridge), transfer, { onCleanupFailure }))
+      .rejects.toMatchObject({ code: "WebUSBLifecycleFailed", cause: originalError });
+    expect(onCleanupFailure).toHaveBeenCalledOnce();
+    expect(transfer).toHaveBeenCalledTimes(3);
+    expect(fake.mp_operation_destroy).toHaveBeenCalledExactlyOnceWith(1);
   });
 });
 

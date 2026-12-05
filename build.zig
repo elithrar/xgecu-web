@@ -25,6 +25,18 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Run unit tests");
     test_step.dependOn(&run_unit_tests.step);
 
+    const wasi_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/root.zig"),
+            .target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .wasi }),
+            .optimize = optimize,
+        }),
+    });
+    const run_wasi_tests = b.addSystemCommand(&.{"node"});
+    run_wasi_tests.addFileArg(b.path("tools/run-wasi-tests.mjs"));
+    run_wasi_tests.addArtifactArg2(wasi_tests, .{});
+    b.step("test-wasm", "Run unit tests on wasm32 with Node's WASI runtime").dependOn(&run_wasi_tests.step);
+
     const wasm_target = b.resolveTargetQuery(.{
         .cpu_arch = .wasm32,
         .os_tag = .freestanding,

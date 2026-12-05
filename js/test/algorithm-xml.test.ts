@@ -85,6 +85,18 @@ describe("createAlgorithmXmlProvider", () => {
     })).rejects.toMatchObject({ code: "InvalidAlgorithm" });
   });
 
+  it("checks the T76 header against the catalog before expanding the bitstream", async () => {
+    const provider = createAlgorithmXmlProvider(xmlWith(
+      "algorithms_T76", "ROM28P31", "H4sIAAAAAAAAE2NnYGBo33vgp4kQAwMTAwBTPTk1DgAAAA=="
+    ));
+    await expect(provider({
+      programmer: "t76", name: "ROM28P31", size: 8, sha256: "00".repeat(32)
+    })).rejects.toMatchObject({
+      code: "InvalidAlgorithm",
+      message: "The T76 algorithm declares 7 bytes, but the catalog requires 8."
+    });
+  });
+
   it("stops decompression when a payload exceeds its catalog size", async () => {
     const provider = createAlgorithmXmlProvider(xmlWith(
       "algorithms_T56",

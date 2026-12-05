@@ -1,7 +1,7 @@
 import { waitForCallback } from "./cancellation";
 import { Result } from "better-result";
 import type { Result as BetterResult } from "better-result";
-import { WebUSBTransferError, WebUSBUnavailableError, XgecuWebUSBError, xgecuErrorFromUnknown } from "./errors";
+import { WebUSBTransferError, WebUSBUnavailableError, XgecuWebUSBError, assertUsbResponseLength, xgecuErrorFromUnknown } from "./errors";
 import type {
   AlgorithmProvider,
   AlgorithmRequirement,
@@ -30,11 +30,10 @@ const DEFAULT_CONFIGURATION = 1;
 const deviceStates = new WeakMap<USBDeviceLike, DeviceState>();
 
 interface DeviceState {
+  activity: "idle" | "connecting" | "operating" | "closing";
   claimed: boolean;
   detectedProgrammer?: Exclude<ProgrammerKind, "auto">;
-  lifecycleActive: boolean;
   openedByLibrary: boolean;
-  operations: number;
   poisoned: boolean;
   references: number;
   session: "new" | "established" | "lost";
@@ -46,6 +45,9 @@ export class WebUSBProgrammerConnection implements ProgrammerConnection {
 
   constructor(readonly device: USBDeviceLike) {
     this.state = stateFor(device);
+    if (this.state.activity === "connecting" || this.state.activity === "closing") {
+      throw new XgecuWebUSBError("The USB connection is changing.", "OperationInProgress");
+    }
     this.state.references += 1;
   }
 
@@ -79,18 +81,13 @@ export class WebUSBProgrammerConnection implements ProgrammerConnection {
 
   async close(): Promise<void> {
     if (this.isClosed) return;
-    if (this.state.operations !== 0) {
-      throw new XgecuWebUSBError("A programmer operation is still in progress for this programmer.", "OperationInProgress");
-    }
-    if (this.state.lifecycleActive) {
-      throw new XgecuWebUSBError("A USB lifecycle operation is already in progress for this programmer.", "OperationInProgress");
-    }
+    requireIdle(this.state);
     if (this.state.references > 1) {
       this.state.references -= 1;
       this.closed = true;
       return;
     }
-    this.state.lifecycleActive = true;
+    this.state.activity = "closing";
     try {
       try {
         if (this.device.opened && this.state.claimed) await this.device.releaseInterface?.(INTERFACE_NUMBER);
@@ -114,7 +111,7 @@ export class WebUSBProgrammerConnection implements ProgrammerConnection {
       this.state.detectedProgrammer = undefined;
       this.closed = true;
     } finally {
-      this.state.lifecycleActive = false;
+      this.state.activity = "idle";
     }
   }
 }
@@ -152,8 +149,7 @@ export class BrowserXgecuWebUSB implements XgecuWebUSB {
       if (!isSupportedUsbId(device)) {
         throw new XgecuWebUSBError("Selected USB device is not a supported T48/T56/T76 programmer.", "UnsupportedProgrammer");
       }
-      await openAndClaim(device);
-      return connectionFor(device);
+      return connectDevice(device);
     }));
   }
 
@@ -162,8 +158,7 @@ export class BrowserXgecuWebUSB implements XgecuWebUSB {
       if (!isSupportedUsbId(device)) {
         throw new XgecuWebUSBError("USB device is not a supported T48/T56/T76 programmer.", "UnsupportedProgrammer");
       }
-      await openAndClaim(device);
-      return connectionFor(device);
+      return connectDevice(device);
     }));
   }
 
@@ -377,6 +372,7 @@ export async function performWebUSBTransfer(device: USBDeviceLike, transfer: Usb
   }
   if (result.status !== "ok") throw new WebUSBTransferError(`USB transferIn(${transfer.endpoint}) failed with ${result.status}.`);
   if (!result.data) throw new WebUSBTransferError(`USB transferIn(${transfer.endpoint}) returned no data.`);
+  assertUsbResponseLength(transfer.endpoint, transfer.length, result.data.byteLength);
   return new Uint8Array(result.data.buffer, result.data.byteOffset, result.data.byteLength).slice();
 }
 
@@ -386,27 +382,31 @@ function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
   return copy.buffer;
 }
 
-async function ensureReady(device: USBDeviceLike): Promise<void> {
-  await openAndClaim(device, true);
+async function connectDevice(device: USBDeviceLike): Promise<ProgrammerConnection> {
+  let state = stateFor(device);
+  requireIdle(state);
+  if (!state.poisoned && sessionLost(device, state)) {
+    // Wrappers from the lost session must never acquire the new session's claim.
+    deviceStates.delete(device);
+    state = stateFor(device);
+  }
+  state.activity = "connecting";
+  try {
+    await ensureReady(device);
+  } finally {
+    state.activity = "idle";
+  }
+  return new WebUSBProgrammerConnection(device);
 }
 
-async function openAndClaim(device: USBDeviceLike, forOperation = false): Promise<void> {
-  let state = stateFor(device);
-  if (state.lifecycleActive || (!forOperation && state.operations !== 0)) {
-    throw new XgecuWebUSBError("A USB lifecycle operation is already in progress for this programmer.", "OperationInProgress");
-  }
+async function ensureReady(device: USBDeviceLike): Promise<void> {
+  const state = stateFor(device);
   if (state.poisoned) {
     throw new XgecuWebUSBError("Hardware cleanup failed. Disconnect USB power, then reload this page before reconnecting.", "WebUSBLifecycleFailed");
   }
   if (sessionLost(device, state)) {
-    // All wrappers and their reference counts belong to the lost USB session.
-    if (forOperation) {
-      throw new XgecuWebUSBError("The programmer connection was lost. Reconnect before starting another operation.", "WebUSBLifecycleFailed");
-    }
-    deviceStates.delete(device);
-    state = stateFor(device);
+    throw new XgecuWebUSBError("The programmer connection was lost. Reconnect before starting another operation.", "WebUSBLifecycleFailed");
   }
-  state.lifecycleActive = true;
   let openedHere = false;
   try {
     if (state.references === 0 && state.openedByLibrary && state.session === "new") {
@@ -431,6 +431,7 @@ async function openAndClaim(device: USBDeviceLike, forOperation = false): Promis
     // WebUSB claimInterface() also succeeds on an interface the caller already
     // claimed. Record ownership only when we acquire the claim ourselves.
     const usbInterface = device.configuration?.interfaces?.find((entry) => entry.interfaceNumber === INTERFACE_NUMBER);
+    if (usbInterface?.claimed === false) state.claimed = false;
     if (!state.claimed && !usbInterface?.claimed) {
       await lifecycle("claim USB interface 0", () => device.claimInterface(INTERFACE_NUMBER));
       state.claimed = true;
@@ -453,8 +454,6 @@ async function openAndClaim(device: USBDeviceLike, forOperation = false): Promis
       state.session = "new";
     }
     throw error;
-  } finally {
-    state.lifecycleActive = false;
   }
 }
 
@@ -537,13 +536,16 @@ function hasProgrammerEndpoints(
   ));
 }
 
-function connectionFor(device: USBDeviceLike): ProgrammerConnection {
-  return new WebUSBProgrammerConnection(device);
+function requireIdle(state: DeviceState): void {
+  if (state.activity !== "idle") {
+    throw new XgecuWebUSBError("Another operation is in progress for this programmer.", "OperationInProgress");
+  }
 }
 
 function sessionLost(device: USBDeviceLike, state: DeviceState): boolean {
   // Record a loss even if an external owner opens this USBDevice again later.
-  if (state.session === "established" && !device.opened && !state.lifecycleActive && !state.poisoned) {
+  if (state.session === "established" && !device.opened &&
+      state.activity !== "closing" && state.activity !== "connecting" && !state.poisoned) {
     state.session = "lost";
   }
   return state.session === "lost";
@@ -552,7 +554,7 @@ function sessionLost(device: USBDeviceLike, state: DeviceState): boolean {
 function stateFor(device: USBDeviceLike): DeviceState {
   let state = deviceStates.get(device);
   if (!state) {
-    state = { claimed: false, lifecycleActive: false, openedByLibrary: false, operations: 0, poisoned: false, references: 0, session: "new" };
+    state = { activity: "idle", claimed: false, openedByLibrary: false, poisoned: false, references: 0, session: "new" };
     deviceStates.set(device, state);
   }
   return state;
@@ -668,17 +670,15 @@ async function programmerForAlgorithms(
 
 async function withProgrammerOperation<T>(device: USBDeviceLike, task: () => Promise<T>): Promise<T> {
   const state = stateFor(device);
-  if (state.operations !== 0) {
-    throw new XgecuWebUSBError("A programmer operation is already in progress for this programmer.", "OperationInProgress");
-  }
-  state.operations += 1;
+  requireIdle(state);
+  state.activity = "operating";
   try {
     return await task();
   } catch (error) {
     if (state.poisoned) await quarantineProgrammer(device, state);
     throw xgecuErrorFromUnknown(error);
   } finally {
-    state.operations -= 1;
+    state.activity = "idle";
   }
 }
 

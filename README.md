@@ -13,21 +13,21 @@ Native T48 and T56 [fuse writes](docs/api.md#native-zig-fuse-writes) require a c
 Install the tagged release directly from GitHub until the package is published to the npm registry. Run one of these commands from your application's root:
 
 ```sh
-npm install "github:elithrar/xgecu-web#v0.1.1"
+npm install "github:elithrar/xgecu-web#v0.1.2"
 ```
 
 ```sh
-pnpm add "github:elithrar/xgecu-web#v0.1.1"
+pnpm add "github:elithrar/xgecu-web#v0.1.2"
 ```
 
-Both commands add `xgecu-web` to your application's dependencies and pin it to the `v0.1.1` tag.
+Both commands add `xgecu-web` to your application's dependencies and pin it to the `v0.1.2` tag.
 
 ## Build from source
 
-Building requires Node.js 22, pnpm 9.15.4, and Zig 0.16.0. To build the tagged release:
+Building requires Node.js 22, pnpm 9.15.4, and Zig 0.17.1. To build the tagged release:
 
 ```sh
-git clone --branch v0.1.1 --depth 1 https://github.com/elithrar/xgecu-web.git
+git clone --branch v0.1.2 --depth 1 https://github.com/elithrar/xgecu-web.git
 cd xgecu-web
 corepack enable
 pnpm install --frozen-lockfile
@@ -46,9 +46,10 @@ pnpm build:wasm       # build xgecu_web.wasm
 pnpm build:js         # build the TypeScript browser package
 pnpm generate:catalog # regenerate src/catalog/generated.zig from data/catalog.json
 pnpm check:catalog    # verify generated catalog output is up to date
-pnpm test             # run Zig + JS tests
-pnpm test:zig         # run Zig unit tests
-pnpm test:js          # run Vitest tests
+pnpm test             # run Zig tests, rebuild the package, and test its Wasm
+pnpm test:zig         # run native Zig unit tests
+pnpm test:wasm        # run Zig unit tests on wasm32 using Node WASI
+pnpm test:js          # run Vitest against the current dist/ Wasm
 pnpm typecheck        # typecheck the TypeScript library
 pnpm demo:dev         # run the React ROM demo app
 pnpm demo:build       # build the React ROM demo app

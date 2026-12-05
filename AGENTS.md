@@ -71,7 +71,7 @@ pnpm run ci
 
 `pnpm run ci` is the local equivalent of the GitHub workflow. It runs catalog drift checks, Zig checks/tests, Vitest, TypeScript typecheck, package build, and demo checks.
 
-The workflow uses Zig 0.16.0. If Zig is not on `PATH` in an agent environment, install or select Zig 0.16.0 for local verification rather than changing project scripts.
+The workflow uses Zig 0.17.1. If Zig is not on `PATH` in an agent environment, install or select Zig 0.17.1 for local verification rather than changing project scripts.
 
 ## Catalog rules
 
@@ -126,4 +126,4 @@ Before finalizing agent changes:
 - New protocol behavior has Zig tests.
 - New WebUSB behavior has Vitest coverage where practical.
 - Docs avoid unsafe write shortcuts.
-- The final diff does not include build artifacts from `dist`, `zig-out`, or demo build output.
+- Rebuild the tracked `dist/` package when its sources change. Tagged GitHub installs use these files directly. Keep intermediate Zig, JS, and demo build output out of commits.

@@ -200,7 +200,7 @@ test "Winbond 32 KiB DIP profile preserves its sourced T48 descriptor" {
         try std.testing.expect(!flags.off_protect_before and !flags.protect_after);
 
         // INFOIC2PLUS descriptor encoded for T48, not a captured hardware trace.
-        var expected = [_]u8{0} ** bytes.packet.begin_len;
+        var expected: [bytes.packet.begin_len]u8 = @splat(0);
         @memcpy(expected[0..8], &[_]u8{ 0x03, 0x07, 0x11, 0x00, voltage, 0x00, 0x00, 0x16 });
         expected[12] = 100;
         expected[17] = 0x80;

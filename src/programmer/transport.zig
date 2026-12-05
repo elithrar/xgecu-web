@@ -23,7 +23,9 @@ pub const Transport = struct {
     }
 
     pub fn recv(self: Transport, out: []u8) Error!usize {
-        return self.vtable.recv(self.context, out);
+        const received = try self.vtable.recv(self.context, out);
+        if (received > out.len) return Error.Io;
+        return received;
     }
 
     pub fn writePayload(self: Transport, bytes: []const u8, limit: usize) Error!void {
@@ -54,18 +56,23 @@ pub const Transport = struct {
 
 pub const FakeTransport = struct {
     sent: std.ArrayListUnmanaged(u8) = .empty,
+    sent_frame_heads: std.ArrayListUnmanaged(u8) = .empty,
     payload_sent: std.ArrayListUnmanaged(u8) = .empty,
     response: []const u8,
     payload_response: []const u8 = &.{},
     allocator: std.mem.Allocator,
     send_calls: usize = 0,
+    recv_calls: usize = 0,
     write_payload_calls: usize = 0,
     read_payload_calls: usize = 0,
     last_read_payload_len: usize = 0,
+    reported_recv_len: ?usize = null,
+    fail_recv_call: ?usize = null,
     short_send_call: ?usize = null,
     short_write_payload_call: ?usize = null,
     short_read_payload_call: ?usize = null,
     close_count: usize = 0,
+    send_calls_at_close: usize = 0,
 
     pub fn init(allocator: std.mem.Allocator, response: []const u8) FakeTransport {
         return .{ .allocator = allocator, .response = response };
@@ -73,6 +80,7 @@ pub const FakeTransport = struct {
 
     pub fn deinit(self: *FakeTransport) void {
         self.sent.deinit(self.allocator);
+        self.sent_frame_heads.deinit(self.allocator);
         self.payload_sent.deinit(self.allocator);
     }
 
@@ -86,15 +94,18 @@ pub const FakeTransport = struct {
         const self: *FakeTransport = @ptrCast(@alignCast(context));
         self.send_calls += 1;
         const len = if (self.short_send_call == self.send_calls and bytes.len != 0) bytes.len - 1 else bytes.len;
+        if (len != 0) self.sent_frame_heads.append(self.allocator, bytes[0]) catch return Error.Io;
         self.sent.appendSlice(self.allocator, bytes[0..len]) catch return Error.Io;
         return len;
     }
 
     fn recv(context: *anyopaque, out: []u8) Error!usize {
         const self: *FakeTransport = @ptrCast(@alignCast(context));
+        self.recv_calls += 1;
+        if (self.fail_recv_call == self.recv_calls) return Error.Io;
         const len = @min(self.response.len, out.len);
         @memcpy(out[0..len], self.response[0..len]);
-        return len;
+        return self.reported_recv_len orelse len;
     }
 
     fn writePayload(context: *anyopaque, bytes: []const u8, limit: usize) Error!usize {
@@ -120,6 +131,7 @@ pub const FakeTransport = struct {
     fn close(context: *anyopaque) void {
         const self: *FakeTransport = @ptrCast(@alignCast(context));
         self.close_count += 1;
+        self.send_calls_at_close = self.send_calls;
     }
 };
 
@@ -145,4 +157,14 @@ test "cleanup failure quarantines transport" {
 
     fake.transport().quarantineOnCleanupFailure(Error.Io);
     try std.testing.expectEqual(@as(usize, 1), fake.close_count);
+}
+
+test "command receive accepts short responses and rejects impossible byte counts" {
+    var fake = FakeTransport.init(std.testing.allocator, &.{0xaa});
+    defer fake.deinit();
+    var out: [2]u8 = undefined;
+    try std.testing.expectEqual(@as(usize, 1), try fake.transport().recv(&out));
+    try std.testing.expectEqual(@as(u8, 0xaa), out[0]);
+    fake.reported_recv_len = out.len + 1;
+    try std.testing.expectError(Error.Io, fake.transport().recv(&out));
 }

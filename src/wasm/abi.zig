@@ -134,12 +134,15 @@ const Operation = struct {
     t76_algorithm: []u8 = &.{},
     algorithm_offset: usize = 0,
     after_t76_upload: State = .send_begin,
-    t76_frame: [packet.t76_bitstream_packet_len]u8 = [_]u8{0} ** packet.t76_bitstream_packet_len,
+    t76_frame: [packet.t76_bitstream_packet_len]u8 = @splat(0),
     t56_payload_pending: bool = false,
     t76_fpga_dirty: bool = false,
+    // T76 command replies share EP1. A previous reply may be indistinguishable
+    // from the reset acknowledgment when a command or its response was interrupted.
+    t76_reply: enum { none, pending, ambiguous_reset } = .none,
     t76_unprotected: bool = false,
     offset: usize = 0,
-    command: [packet.begin_len]u8 = [_]u8{0} ** packet.begin_len,
+    command: [packet.begin_len]u8 = @splat(0),
     transfer: Transfer = .{},
     error_code: u32 = 0,
     result: []u8 = &.{},
@@ -392,22 +395,22 @@ export fn mp_operation_destroy(handle: u32) void {
 
 export fn mp_operation_next(handle: u32) u32 {
     const op = operationFromHandle(handle);
-    if (op.awaiting) return @intFromEnum(op.transfer.kind);
+    if (op.awaiting) return @backingInt(op.transfer.kind);
     op.transfer = nextTransfer(op) catch |err| {
         setOperationError(op, err);
         op.state = cleanupState(op);
         if (op.state == .send_abort_end or op.state == .send_abort_pin_reset) {
             op.transfer = nextTransfer(op) catch {
                 op.state = .failed;
-                return @intFromEnum(TransferKind.failed);
+                return @backingInt(TransferKind.failed);
             };
             op.awaiting = op.transfer.kind == .out or op.transfer.kind == .in;
-            return @intFromEnum(op.transfer.kind);
+            return @backingInt(op.transfer.kind);
         }
-        return @intFromEnum(TransferKind.failed);
+        return @backingInt(TransferKind.failed);
     };
     op.awaiting = op.transfer.kind == .out or op.transfer.kind == .in;
-    return @intFromEnum(op.transfer.kind);
+    return @backingInt(op.transfer.kind);
 }
 
 export fn mp_transfer_endpoint(handle: u32) u32 {
@@ -426,7 +429,7 @@ export fn mp_operation_complete(handle: u32, status: u32, data_ptr: u32, data_le
     const op = operationFromHandle(handle);
     if (!op.awaiting) return setError("operation is not awaiting a transfer");
     op.awaiting = false;
-    if (status != 0) {
+    if (status != 0 or (op.transfer.kind == .in and data_len > op.transfer.len)) {
         setOperationError(op, error.WebUSBTransferFailed);
         op.state = cleanupState(op);
         return 1;
@@ -559,6 +562,9 @@ fn nextTransfer(op: *Operation) !Transfer {
             op.t76_frame[1] = 0;
             endian.storeInt(op.t76_frame[2..4], packet.t76_bitstream_packet_len, .little);
             endian.storeInt(op.t76_frame[4..8], bitstream.len, .little);
+            // A failed USB OUT can still have reached the programmer.
+            op.t76_fpga_dirty = true;
+            op.t76_reply = .pending;
             return outTransfer(op, endpoints.command, op.t76_frame[0..packet.short_command_len]);
         },
         .recv_t76_bitstream_begin, .recv_t76_bitstream_end, .recv_t76_reset, .recv_abort_t76_reset => return inTransfer(endpoints.command, packet.short_command_len),
@@ -577,9 +583,11 @@ fn nextTransfer(op: *Operation) !Transfer {
             @memset(op.t76_frame[0..packet.short_command_len], 0);
             op.t76_frame[0] = command.write_bitstream;
             op.t76_frame[1] = 2;
+            op.t76_reply = .pending;
             return outTransfer(op, endpoints.command, op.t76_frame[0..packet.short_command_len]);
         },
         .send_t76_reset, .send_abort_t76_reset => {
+            op.t76_reply = if (op.t76_reply == .none) .pending else .ambiguous_reset;
             @memset(op.command[0..packet.short_command_len], 0);
             op.command[0] = command.write_bitstream;
             op.command[1] = 0xaf;
@@ -594,12 +602,14 @@ fn nextTransfer(op: *Operation) !Transfer {
         .send_begin_status, .send_post_id_status, .send_second_status, .send_post_t76_protect_status, .send_post_blank_status, .send_verify_begin_status, .send_protect_off_status, .blank_send_read_status, .send_write_status, .send_protect_on_status, .send_read_status, .verify_send_read_status => {
             @memset(op.command[0..packet.short_command_len], 0);
             op.command[0] = command.request_status;
+            if (op.programmer == .t76) op.t76_reply = .pending;
             return outTransfer(op, endpoints.command, op.command[0..packet.short_command_len]);
         },
         .recv_begin_status, .recv_post_id_status, .recv_second_status, .recv_post_t76_protect_status, .recv_post_blank_status, .recv_verify_begin_status, .recv_protect_off_status, .blank_recv_read_status, .recv_write_status, .recv_protect_on_status, .recv_read_status, .verify_recv_read_status => return inTransfer(endpoints.command, packet.status_len),
         .send_chip_id => {
             @memset(op.command[0..packet.short_command_len], 0);
             op.command[0] = command.read_id;
+            if (op.programmer == .t76) op.t76_reply = .pending;
             return outTransfer(op, endpoints.command, op.command[0..packet.short_command_len]);
         },
         .recv_chip_id => return inTransfer(endpoints.command, packet.chip_id_len),
@@ -607,6 +617,7 @@ fn nextTransfer(op: *Operation) !Transfer {
             const erase_len = if (op.programmer == .t76) packet.t76_code_frame_header_len else packet.erase_len;
             @memset(op.command[0..erase_len], 0);
             op.command[0] = command.erase;
+            if (op.programmer == .t76) op.t76_reply = .pending;
             op.command[2] = op.erase_num_fuses;
             op.command[4] = op.erase_pld;
             return outTransfer(op, endpoints.command, op.command[0..erase_len]);
@@ -656,27 +667,21 @@ fn nextTransfer(op: *Operation) !Transfer {
             return outTransfer(op, if (op.programmer == .t56) endpoints.command else endpoints.payload, op.payload[0..transfer_len]);
         },
         .blank_send_read_cmd, .send_read_cmd, .verify_send_read_cmd => {
-            const len = if (op.state == .blank_send_read_cmd) currentBlankReadLen(op) else currentReadLen(op);
+            const len = currentReadLen(op);
             const command_len = if (op.programmer == .t76) packet.t76_code_frame_header_len else packet.short_command_len;
             @memset(op.command[0..command_len], 0);
             op.command[0] = readCommand(op.memory);
             endian.storeInt(op.command[2..4], len, .little);
             endian.storeInt(op.command[4..8], op.offset, .little);
             if (op.programmer == .t76) {
-                const total = if (op.state == .blank_send_read_cmd)
-                    memorySize(op.device, op.memory)
-                else if (op.state == .verify_send_read_cmd)
-                    op.verify_data.len
-                else
-                    op.data.len;
-                endian.storeInt(op.command[8..12], blockCount(total, len), .little);
+                endian.storeInt(op.command[8..12], blockCount(readTotal(op), len), .little);
             }
             return outTransfer(op, endpoints.command, op.command[0..command_len]);
         },
         .blank_recv_read_payload, .recv_read_payload, .verify_recv_read_payload => {
-            const len = if (op.state == .blank_recv_read_payload) currentBlankReadLen(op) else currentReadLen(op);
+            const len = currentReadLen(op);
             if (op.programmer == .t56) return inTransfer(endpoints.command, @intCast(len + packet.t56_read_status_slop));
-            if (op.programmer == .t76) return inTransfer(endpoints.payload, @intCast(len));
+            if (op.programmer == .t76) return inTransfer(endpoints.payload, @intCast(readFrameLen(op)));
             return inTransfer(endpoints.payload, @intCast(@max(len, packet.t48_min_read_payload_len)));
         },
         .done => return .{ .kind = .done },
@@ -704,6 +709,14 @@ fn completeTransfer(op: *Operation, data: []const u8) !void {
                 if (!protocol_capabilities.supports_pin_check or !validPinCheck(op.device)) return error.PinCheckUnavailable;
                 op.state = .send_pin_reset;
                 return;
+            }
+            if (info.programmer == .t76) {
+                const capacity = memorySize(op.device, op.memory);
+                if (capacity != 0) {
+                    const reads_whole_region = op.kind == .read or op.erase or op.device.requiresBlankBeforeWrite();
+                    const read_len = if (reads_whole_region) capacity else op.data.len;
+                    if (!t76.readFits(capacity, op.descriptor.read_buffer_size, read_len)) return error.InvalidInput;
+                }
             }
             try validateOperationAlgorithm(op);
             if (op.kind == .read) {
@@ -763,10 +776,7 @@ fn completeTransfer(op: *Operation, data: []const u8) !void {
             op.t56_payload_pending = false;
             op.state = .send_begin;
         },
-        .send_t76_bitstream_begin => {
-            op.t76_fpga_dirty = true;
-            op.state = .recv_t76_bitstream_begin;
-        },
+        .send_t76_bitstream_begin => op.state = .recv_t76_bitstream_begin,
         .recv_t76_bitstream_begin => {
             try checkT76Ack(op, data);
             op.algorithm_offset = 0;
@@ -853,14 +863,9 @@ fn completeTransfer(op: *Operation, data: []const u8) !void {
         },
         .blank_send_read_cmd => op.state = .blank_recv_read_payload,
         .blank_recv_read_payload => {
-            const len = currentBlankReadLen(op);
-            const source = data[0..@min(len, data.len)];
-            if (source.len < len) {
-                setShortRead(op, source.len, len);
-                return error.ShortRead;
-            }
+            const source = try readBlockData(op, data);
             op.block_nonblank = !std.mem.allEqual(u8, source, op.device.blank_value);
-            op.offset += len;
+            op.offset += source.len;
             op.state = if (capabilities.forProgrammer(op.programmer).?.status_after_read_block)
                 .blank_send_read_status
             else
@@ -942,14 +947,9 @@ fn completeTransfer(op: *Operation, data: []const u8) !void {
         },
         .send_read_cmd => op.state = .recv_read_payload,
         .recv_read_payload => {
-            const len = currentReadLen(op);
-            const source = if (op.programmer == .t56) data[0..@min(len, data.len)] else data;
-            if (source.len < len) {
-                setShortRead(op, source.len, len);
-                return error.ShortRead;
-            }
-            @memcpy(op.data[op.offset .. op.offset + len], source[0..len]);
-            op.offset += len;
+            const source = try readBlockData(op, data);
+            @memcpy(op.data[op.offset .. op.offset + source.len], source);
+            op.offset += source.len;
             op.state = if (capabilities.forProgrammer(op.programmer).?.status_after_read_block)
                 .send_read_status
             else if (op.offset < op.data.len)
@@ -964,14 +964,9 @@ fn completeTransfer(op: *Operation, data: []const u8) !void {
         },
         .verify_send_read_cmd => op.state = .verify_recv_read_payload,
         .verify_recv_read_payload => {
-            const len = currentReadLen(op);
-            const source = if (op.programmer == .t56) data[0..@min(len, data.len)] else data;
-            if (source.len < len) {
-                setShortRead(op, source.len, len);
-                return error.ShortRead;
-            }
-            @memcpy(op.verify_data[op.offset .. op.offset + len], source[0..len]);
-            op.offset += len;
+            const source = try readBlockData(op, data);
+            @memcpy(op.verify_data[op.offset .. op.offset + source.len], source);
+            op.offset += source.len;
             op.state = if (capabilities.forProgrammer(op.programmer).?.status_after_read_block)
                 .verify_send_read_status
             else if (op.programmer == .t76 and op.offset < op.verify_data.len)
@@ -1042,23 +1037,39 @@ fn writeCommand(memory: model.MemoryKind) u8 {
     };
 }
 
-fn currentReadLen(op: *Operation) usize {
-    const total = if (op.state == .verify_send_read_cmd or op.state == .verify_recv_read_payload) op.verify_data.len else op.data.len;
+fn readTotal(op: *const Operation) usize {
+    return switch (op.state) {
+        .blank_send_read_cmd, .blank_recv_read_payload => memorySize(op.device, op.memory),
+        .verify_send_read_cmd, .verify_recv_read_payload => op.verify_data.len,
+        else => op.data.len,
+    };
+}
+
+fn readFrameLen(op: *const Operation) usize {
     const descriptor_chunk = @max(@as(usize, op.descriptor.read_buffer_size), 1);
     const chunk = if (op.programmer == .t56) @min(descriptor_chunk, packet.t56_read_payload_max) else descriptor_chunk;
-    return @min(chunk, total - op.offset);
+    return @min(chunk, readTotal(op));
+}
+
+fn currentReadLen(op: *const Operation) usize {
+    return @min(readFrameLen(op), readTotal(op) - op.offset);
+}
+
+fn readBlockData(op: *Operation, data: []const u8) ![]const u8 {
+    const len = currentReadLen(op);
+    // The T76 initializer declares one fixed frame width for the entire stream.
+    // The final frame can extend beyond the prefix the caller wants to verify.
+    const required = if (op.programmer == .t76) readFrameLen(op) else len;
+    if (data.len < required) {
+        setShortRead(op, data.len, required);
+        return error.ShortRead;
+    }
+    return data[0..len];
 }
 
 fn currentWriteLen(op: *Operation) usize {
     const chunk = @max(@as(usize, op.descriptor.write_buffer_size), 1);
     return @min(chunk, op.data.len - op.offset);
-}
-
-fn currentBlankReadLen(op: *Operation) usize {
-    const total = memorySize(op.device, op.memory);
-    const descriptor_chunk = @max(@as(usize, op.descriptor.read_buffer_size), 1);
-    const chunk = if (op.programmer == .t56) @min(descriptor_chunk, packet.t56_read_payload_max) else descriptor_chunk;
-    return @min(chunk, total - op.offset);
 }
 
 fn memorySize(device: catalog.DeviceRecord, memory: model.MemoryKind) usize {
@@ -1097,7 +1108,7 @@ fn cleanupState(op: *Operation) State {
     if (op.t56_payload_pending) return .failed;
     if (op.transaction_open and op.state != .send_final_end and op.state != .send_abort_end) return .send_abort_end;
     if (op.pin_drivers_active and op.state != .send_pin_cleanup and op.state != .send_abort_pin_reset) return .send_abort_pin_reset;
-    if (op.t76_fpga_dirty and op.state != .send_t76_reset and op.state != .send_abort_t76_reset) return .send_abort_t76_reset;
+    if (op.t76_fpga_dirty and op.state != .send_t76_reset and op.state != .send_abort_t76_reset and op.state != .recv_abort_t76_reset) return .send_abort_t76_reset;
     return .failed;
 }
 
@@ -1181,10 +1192,12 @@ fn validateOperationAlgorithm(op: *Operation) !void {
 }
 
 fn checkT76Ack(op: *Operation, data: []const u8) !void {
+    if (op.t76_reply == .ambiguous_reset) return error.AmbiguousResetAcknowledgment;
     if (data.len < packet.short_command_len) {
         setShortRead(op, data.len, packet.short_command_len);
         return error.ShortRead;
     }
+    op.t76_reply = .none;
     if (data[1] != 0) return error.ProgrammerStatusError;
 }
 
@@ -1197,6 +1210,7 @@ fn checkEraseResponse(op: *Operation, data: []const u8) !void {
 }
 
 fn checkResponseValidation(op: *Operation, actual: usize, validation: capabilities.ResponseValidation) !void {
+    if (validation != .short) op.t76_reply = .none;
     return switch (validation) {
         .ok => {},
         .short => |required| {
@@ -1214,6 +1228,7 @@ fn checkChipId(op: *Operation, data: []const u8) !void {
         setShortRead(op, data.len, required);
         return error.ShortRead;
     }
+    op.t76_reply = .none;
     const id_type = data[0];
     const id_len = @min(op.device.chip_id_bytes_count, 4);
     const byte_order: endian.Endian = if (id_type == 3 or id_type == 4) .little else .big;
@@ -1494,12 +1509,34 @@ fn failStart(err: anyerror, message: []const u8) u32 {
 
 test "device list ABI returns JSON" {
     if (builtin.target.cpu.arch != .wasm32) return error.SkipZigTest;
+    defer resetAbiGlobalsForTest();
     const rc = mp_device_list(0, 0, 1, 10);
     try std.testing.expectEqual(@as(u32, 0), rc);
     const ptr = mp_result_ptr();
     const len = mp_result_len();
     const bytes = sliceConst(ptr, len);
     try std.testing.expect(std.mem.indexOf(u8, bytes, "AT28C64B") != null);
+}
+
+test "Wasm ABI rejects an input transfer longer than its request" {
+    if (builtin.target.cpu.arch != .wasm32) return error.SkipZigTest;
+    var op = Operation{
+        .kind = .read,
+        .requested_programmer = .t48,
+        .device = catalog.devices[0],
+        .descriptor = catalog.devices[0].descriptor(.t48),
+        .memory = .code,
+        .state = .recv_info,
+    };
+    defer clearOperationError(&op);
+    const handle: u32 = @intCast(@intFromPtr(&op));
+    try std.testing.expectEqual(@backingInt(TransferKind.in), mp_operation_next(handle));
+    var reply: [packet.system_info_response_len + 1]u8 = @splat(0);
+    reply[4] = 1;
+    reply[6] = 7;
+    try std.testing.expectEqual(@as(u32, 1), mp_operation_complete(handle, 0, @intCast(@intFromPtr(&reply)), reply.len));
+    try std.testing.expectEqual(errorCode(error.WebUSBTransferFailed), mp_operation_error_code(handle));
+    try std.testing.expectEqual(@backingInt(TransferKind.failed), mp_operation_next(handle));
 }
 
 test "JSON string writer escapes generated catalog names" {
@@ -1567,14 +1604,14 @@ test "T48 Wasm write operation sequences write status and verify transfers" {
         if (op.payload.len != 0) alloc.free(op.payload);
     }
 
-    var info = [_]u8{0} ** packet.system_info_response_len;
+    var info: [packet.system_info_response_len]u8 = @splat(0);
     info[4] = 1;
     info[5] = 2;
     info[6] = 7;
     @memcpy(info[8..24], "2026-07-04......");
     @memcpy(info[24..32], "T48CODE!");
     @memcpy(info[32..54], "SERIAL-T48-00000000000");
-    var status = [_]u8{0} ** 32;
+    var status: [32]u8 = @splat(0);
 
     try completeTransfer(&op, &info);
     try expectNextTransfer(&op, .out, 1, 64); // begin
@@ -1602,7 +1639,7 @@ test "T48 Wasm write operation sequences write status and verify transfers" {
     try expectNextTransfer(&op, .out, 1, 8); // verify read command
     try completeTransfer(&op, &.{});
     try expectNextTransfer(&op, .in, 2, 64); // T48 firmware minimum read frame
-    var read_payload = [_]u8{0} ** packet.t48_min_read_payload_len;
+    var read_payload: [packet.t48_min_read_payload_len]u8 = @splat(0);
     @memcpy(read_payload[0..data.len], data);
     try completeTransfer(&op, &read_payload);
     try expectNextTransfer(&op, .out, 1, 8); // verify read status command
@@ -1625,7 +1662,7 @@ test "Wasm chip ID check ends and restarts the programming transaction" {
         .state = .recv_chip_id,
         .transaction_open = true,
     };
-    var chip_id = [_]u8{0} ** packet.chip_id_len;
+    var chip_id: [packet.chip_id_len]u8 = @splat(0);
     chip_id[0] = 1;
     chip_id[2] = 0x9b;
     chip_id[3] = 0x08;
@@ -1701,14 +1738,14 @@ test "Wasm non-erasable writes reject a nonblank target" {
         .skip_id_check = true,
         .transaction_open = true,
     };
-    var status = [_]u8{0} ** packet.status_len;
+    var status: [packet.status_len]u8 = @splat(0);
 
     try completeTransfer(&op, &status);
     try expectNextTransfer(&op, .out, endpoints.command, packet.short_command_len);
     try std.testing.expectEqual(command.read_code, op.command[0]);
     try completeTransfer(&op, &.{});
     try expectNextTransfer(&op, .in, endpoints.payload, 512);
-    var target = [_]u8{0xff} ** 512;
+    var target: [512]u8 = @splat(0xff);
     target[0] = 0;
     try completeTransfer(&op, &target);
     try expectNextTransfer(&op, .out, endpoints.command, packet.short_command_len);
@@ -1732,14 +1769,14 @@ test "T48 and T56 Wasm report hardware faults during a nonblank block read" {
                 .state = .blank_recv_read_payload,
                 .transaction_open = true,
             };
-            const last_block = [_]u8{0} ** packet.t48_min_read_payload_len;
+            const last_block: [packet.t48_min_read_payload_len]u8 = @splat(0);
             op.offset = device.code_memory_size - last_block.len;
             try completeTransfer(&op, &last_block);
             try expectNextTransfer(&op, .out, endpoints.command, packet.short_command_len);
             try std.testing.expectEqual(command.request_status, op.command[0]);
             try completeTransfer(&op, &.{});
             try expectNextTransfer(&op, .in, endpoints.command, packet.status_len);
-            var status = [_]u8{0} ** packet.status_len;
+            var status: [packet.status_len]u8 = @splat(0);
             status[fault_byte] = 1;
             const fault = if (fault_byte == 12) error.Overcurrent else error.ProgrammerStatusError;
             try std.testing.expectError(fault, completeTransfer(&op, &status));
@@ -1765,8 +1802,8 @@ test "Wasm blank check uses a separate write transaction" {
         .transaction_open = true,
     };
     op.descriptor.read_buffer_size = 4;
-    var target = [_]u8{0xff} ** packet.t48_min_read_payload_len;
-    var status = [_]u8{0} ** packet.status_len;
+    var target: [packet.t48_min_read_payload_len]u8 = @splat(0xff);
+    var status: [packet.status_len]u8 = @splat(0);
 
     try completeTransfer(&op, &target);
     try expectNextTransfer(&op, .out, endpoints.command, packet.short_command_len);
@@ -1795,7 +1832,7 @@ test "Wasm blank-checks after an electrical erase" {
         .skip_id_check = true,
         .transaction_open = true,
     };
-    var status = [_]u8{0} ** packet.status_len;
+    var status: [packet.status_len]u8 = @splat(0);
 
     try completeTransfer(&op, &status);
     try expectNextTransfer(&op, .out, endpoints.command, packet.short_command_len);
@@ -1824,7 +1861,7 @@ test "T48 Wasm pin check resets drivers and reports device pins" {
         .memory = .code,
         .state = .recv_info,
     };
-    var info = [_]u8{0} ** packet.system_info_response_min_len;
+    var info: [packet.system_info_response_min_len]u8 = @splat(0);
     info[4] = 1;
     info[6] = 7;
 
@@ -1844,7 +1881,7 @@ test "T48 Wasm pin check resets drivers and reports device pins" {
     try std.testing.expectEqual(command.read_pins, op.command[0]);
     try completeTransfer(&op, &.{});
 
-    var pins = [_]u8{0xff} ** packet.pin_read_response_len;
+    var pins: [packet.pin_read_response_len]u8 = @splat(0xff);
     pins[1] = 0;
     pins[8] &= ~@as(u8, 0x02);
     try completeTransfer(&op, &pins);
@@ -1871,7 +1908,7 @@ test "T48 Wasm pin-check failures require driver reset cleanup" {
         .state = .recv_pin_read,
         .pin_drivers_active = true,
     };
-    var pins = [_]u8{0} ** packet.pin_read_response_len;
+    var pins: [packet.pin_read_response_len]u8 = @splat(0);
     pins[1] = 1;
 
     try std.testing.expectError(error.Overcurrent, completeTransfer(&op, &pins));
@@ -1912,7 +1949,7 @@ test "Wasm system info ShortRead reports the protocol minimum" {
         .memory = .code,
         .state = .recv_info,
     };
-    var short = [_]u8{0} ** (packet.system_info_response_min_len - 1);
+    var short: [packet.system_info_response_min_len - 1]u8 = @splat(0);
 
     try std.testing.expectError(error.ShortRead, completeTransfer(&op, &short));
     setOperationError(&op, error.ShortRead);
@@ -1936,7 +1973,7 @@ test "Wasm rejects partial data before an erase transaction" {
         .data = &data,
         .erase = true,
     };
-    var info = [_]u8{0} ** packet.system_info_response_min_len;
+    var info: [packet.system_info_response_min_len]u8 = @splat(0);
     info[4] = 1;
     info[6] = 7;
 
@@ -1946,7 +1983,7 @@ test "Wasm rejects partial data before an erase transaction" {
 
 test "Wasm rejects electrical erase for UV EPROM after programmer detection" {
     const device = try catalog.find("M27C64A", .t48);
-    var data = [_]u8{0xff} ** 8192;
+    var data: [8192]u8 = @splat(0xff);
     var op = Operation{
         .kind = .write,
         .requested_programmer = .t48,
@@ -1957,7 +1994,7 @@ test "Wasm rejects electrical erase for UV EPROM after programmer detection" {
         .data = &data,
         .erase = true,
     };
-    var info = [_]u8{0} ** packet.system_info_response_min_len;
+    var info: [packet.system_info_response_min_len]u8 = @splat(0);
     info[4] = 1;
     info[6] = 7;
 
@@ -1977,7 +2014,7 @@ test "T48 Wasm erase response status is validated" {
         .state = .recv_erase,
         .data = &data,
     };
-    var status = [_]u8{0} ** 32;
+    var status: [32]u8 = @splat(0);
     status[0] = 1;
     try std.testing.expectError(error.ProgrammerStatusError, completeTransfer(&op, &status));
 }
@@ -1994,7 +2031,7 @@ test "T48 Wasm accepts short-packet erase acknowledgement" {
         .state = .recv_erase,
         .data = &data,
     };
-    var response = [_]u8{0} ** packet.t48_erase_ack_len;
+    var response: [packet.t48_erase_ack_len]u8 = @splat(0);
     response[0] = command.erase;
 
     try completeTransfer(&op, &response);
@@ -2013,7 +2050,7 @@ test "T48 Wasm rejects truncated erase acknowledgement" {
         .state = .recv_erase,
         .data = &data,
     };
-    var response = [_]u8{0} ** (packet.t48_erase_ack_len - 1);
+    var response: [packet.t48_erase_ack_len - 1]u8 = @splat(0);
 
     try std.testing.expectError(error.ShortRead, completeTransfer(&op, &response));
     try std.testing.expectEqual(@as(usize, response.len), op.short_read_actual);
@@ -2032,7 +2069,7 @@ test "T48 Wasm rejects incomplete extended erase status" {
         .state = .recv_erase,
         .data = &data,
     };
-    var response = [_]u8{0} ** 12;
+    var response: [12]u8 = @splat(0);
 
     try std.testing.expectError(error.ShortRead, completeTransfer(&op, &response));
     try std.testing.expectEqual(@as(usize, response.len), op.short_read_actual);
@@ -2040,8 +2077,8 @@ test "T48 Wasm rejects incomplete extended erase status" {
 }
 
 test "Wasm ShortRead errors report state and required length" {
-    var data = [_]u8{0xaa} ** 4;
-    var verify_data = [_]u8{0} ** 4;
+    var data: [4]u8 = @splat(0xaa);
+    var verify_data: [4]u8 = @splat(0);
     var op = Operation{
         .kind = .write,
         .requested_programmer = .t48,
@@ -2084,7 +2121,7 @@ test "Wasm protection runs after verification and checks status" {
         .protect_after = true,
         .transaction_open = true,
     };
-    var status = [_]u8{0} ** packet.status_len;
+    var status: [packet.status_len]u8 = @splat(0);
 
     try completeTransfer(&op, &status);
     try expectNextTransfer(&op, .out, endpoints.command, packet.short_command_len);
@@ -2113,7 +2150,7 @@ test "T76 Wasm unprotects before erase and restarts without protection status po
         .skip_id_check = true,
         .transaction_open = true,
     };
-    var status = [_]u8{0} ** packet.status_len;
+    var status: [packet.status_len]u8 = @splat(0);
 
     try completeTransfer(&op, &status);
     try expectNextTransfer(&op, .out, endpoints.command, packet.short_command_len);
@@ -2159,7 +2196,7 @@ test "T76 Wasm protect-on proceeds directly to transaction cleanup" {
 }
 
 test "T56 Wasm reads are capped to native protocol payload window" {
-    var bytes = [_]u8{0} ** 512;
+    var bytes: [512]u8 = @splat(0);
     var op = Operation{
         .kind = .read,
         .requested_programmer = .t56,
@@ -2175,8 +2212,8 @@ test "T56 Wasm reads are capped to native protocol payload window" {
 }
 
 test "T56 Wasm write payload uses owned payload buffer" {
-    var data = [_]u8{0xaa} ** 20;
-    var payload = [_]u8{0} ** 1024;
+    var data: [20]u8 = @splat(0xaa);
+    var payload: [1024]u8 = @splat(0);
     var op = Operation{
         .kind = .write,
         .requested_programmer = .t56,
@@ -2198,7 +2235,7 @@ test "T56 Wasm write payload uses owned payload buffer" {
 }
 
 test "T76 Wasm upload uses framed blocks and acknowledged boundaries" {
-    var algorithm = [_]u8{0xa5} ** 600;
+    var algorithm: [600]u8 = @splat(0xa5);
     var op = Operation{
         .kind = .read,
         .requested_programmer = .t76,
@@ -2210,7 +2247,7 @@ test "T76 Wasm upload uses framed blocks and acknowledged boundaries" {
         .t76_algorithm = &algorithm,
         .after_t76_upload = .send_begin,
     };
-    var ack = [_]u8{0} ** packet.short_command_len;
+    var ack: [packet.short_command_len]u8 = @splat(0);
 
     try expectNextTransfer(&op, .out, endpoints.command, packet.short_command_len);
     try completeTransfer(&op, &.{});
@@ -2230,9 +2267,84 @@ test "T76 Wasm upload uses framed blocks and acknowledged boundaries" {
     try std.testing.expect(op.t76_fpga_dirty);
 }
 
+test "a queued T76 upload reply cannot confirm an abort reset after failed OUT or short ACK" {
+    for ([_]bool{ false, true }) |short_ack| {
+        var algorithm = [_]u8{0xa5};
+        var op = Operation{
+            .kind = .read,
+            .requested_programmer = .t76,
+            .programmer = .t76,
+            .device = catalog.devices[0],
+            .descriptor = catalog.devices[0].descriptor(.t76),
+            .memory = .code,
+            .state = .send_t76_bitstream_begin,
+            .t76_algorithm = &algorithm,
+        };
+        defer clearOperationError(&op);
+        try expectNextTransfer(&op, .out, endpoints.command, packet.short_command_len);
+        if (short_ack) {
+            try completeTransfer(&op, &.{});
+            try expectNextTransfer(&op, .in, endpoints.command, packet.short_command_len);
+            try std.testing.expectError(error.ShortRead, completeTransfer(&op, &.{ 0, 0 }));
+        }
+        // The upload reply may still be queued after either a failed OUT or a truncated ACK.
+        const Ack = [packet.short_command_len]u8;
+        var replies: std.ArrayList(Ack) = .empty;
+        defer replies.deinit(std.testing.allocator);
+        try replies.append(std.testing.allocator, @splat(0));
+        op.state = cleanupState(&op);
+        try std.testing.expectEqual(@as(u32, 0), abortOperation(&op));
+        try expectNextTransfer(&op, .out, endpoints.command, packet.short_command_len);
+        try std.testing.expectEqualSlices(u8, &.{ command.write_bitstream, 0xaf }, op.command[0..2]);
+        var reset_reply: Ack = @splat(0);
+        reset_reply[1] = 1;
+        try replies.append(std.testing.allocator, reset_reply);
+        try completeTransfer(&op, &.{});
+        try expectNextTransfer(&op, .in, endpoints.command, packet.short_command_len);
+        const first_reply = replies.orderedRemove(0);
+        try std.testing.expectError(error.AmbiguousResetAcknowledgment, completeTransfer(&op, &first_reply));
+        try std.testing.expect(op.t76_fpga_dirty);
+        try std.testing.expectEqual(State.failed, cleanupState(&op));
+        try std.testing.expectEqual(@as(u8, 1), replies.items[0][1]);
+    }
+}
+
+test "a short T76 transaction reply keeps a later reply from confirming reset" {
+    const device = catalog.devices[0];
+    for ([_]State{ .send_begin_status, .send_chip_id, .send_erase }) |state| {
+        var op = Operation{
+            .kind = .write,
+            .requested_programmer = .t76,
+            .programmer = .t76,
+            .device = device,
+            .descriptor = device.descriptor(.t76),
+            .memory = .code,
+            .state = state,
+            .transaction_open = true,
+            .t76_fpga_dirty = true,
+        };
+        try std.testing.expectEqual(TransferKind.out, (try nextTransfer(&op)).kind);
+        try completeTransfer(&op, &.{});
+        try std.testing.expectEqual(TransferKind.in, (try nextTransfer(&op)).kind);
+        try std.testing.expectError(error.ShortRead, completeTransfer(&op, &.{0}));
+
+        op.state = cleanupState(&op);
+        try expectNextTransfer(&op, .out, endpoints.command, packet.short_command_len);
+        try std.testing.expectEqual(command.end_transaction, op.command[0]);
+        try completeTransfer(&op, &.{});
+        try expectNextTransfer(&op, .out, endpoints.command, packet.short_command_len);
+        try std.testing.expectEqualSlices(u8, &.{ command.write_bitstream, 0xaf }, op.command[0..2]);
+        try completeTransfer(&op, &.{});
+        try expectNextTransfer(&op, .in, endpoints.command, packet.short_command_len);
+        const ack: [packet.short_command_len]u8 = @splat(0);
+        try std.testing.expectError(error.AmbiguousResetAcknowledgment, completeTransfer(&op, &ack));
+        try std.testing.expect(op.t76_fpga_dirty);
+    }
+}
+
 test "T76 Wasm writes one init command then endpoint 5 frames without status polling" {
-    var data = [_]u8{0x5a} ** 129;
-    var payload = [_]u8{0} ** 144;
+    var data: [129]u8 = @splat(0x5a);
+    var payload: [144]u8 = @splat(0);
     var op = Operation{
         .kind = .write,
         .requested_programmer = .t76,
@@ -2259,7 +2371,7 @@ test "T76 Wasm writes one init command then endpoint 5 frames without status pol
 }
 
 test "T76 Wasm reads one init command then consecutive endpoint 2 payloads" {
-    var bytes = [_]u8{0} ** 1500;
+    var bytes: [1500]u8 = @splat(0);
     var op = Operation{
         .kind = .read,
         .requested_programmer = .t76,
@@ -2272,8 +2384,8 @@ test "T76 Wasm reads one init command then consecutive endpoint 2 payloads" {
         .transaction_open = true,
     };
     op.descriptor.read_buffer_size = 1024;
-    var first = [_]u8{0x11} ** 1024;
-    var second = [_]u8{0x22} ** 476;
+    var first: [1024]u8 = @splat(0x11);
+    var second: [1024]u8 = @splat(0x22);
 
     try expectNextTransfer(&op, .out, endpoints.command, packet.t76_code_frame_header_len);
     try std.testing.expectEqual(@as(u64, 2), endian.loadInt(op.command[8..12], .little));
@@ -2281,13 +2393,94 @@ test "T76 Wasm reads one init command then consecutive endpoint 2 payloads" {
     try expectNextTransfer(&op, .in, endpoints.payload, 1024);
     try completeTransfer(&op, &first);
     try std.testing.expectEqual(State.recv_read_payload, op.state);
-    try expectNextTransfer(&op, .in, endpoints.payload, 476);
+    try expectNextTransfer(&op, .in, endpoints.payload, 1024);
     try completeTransfer(&op, &second);
     try std.testing.expectEqual(State.send_final_end, op.state);
 }
 
+test "T76 verifies a partial write using two complete read frames" {
+    const device = try catalog.find("AT28C64B", .t76);
+    var image: [513]u8 = @splat(0x5a);
+    var readback: [image.len]u8 = undefined;
+    var flash: [1024]u8 = @splat(0xff);
+    var frame: [packet.t76_code_frame_header_len + 512]u8 = undefined;
+    var op = Operation{
+        .kind = .write,
+        .requested_programmer = .t76,
+        .programmer = .t76,
+        .device = device,
+        .descriptor = device.descriptor(.t76),
+        .memory = .code,
+        .state = .send_write_cmd,
+        .data = &image,
+        .verify_data = &readback,
+        .payload = &frame,
+        .verify = true,
+        .transaction_open = true,
+        .t76_fpga_dirty = true,
+    };
+    op.descriptor.read_buffer_size = 512;
+    op.descriptor.write_buffer_size = 512;
+
+    try expectNextTransfer(&op, .out, endpoints.command, packet.t76_code_frame_header_len);
+    try completeTransfer(&op, &.{});
+    for ([_]usize{ 512, 1 }) |len| {
+        try expectNextTransfer(&op, .out, endpoints.t76_write_payload, @intCast(packet.t76_code_frame_header_len + len));
+        const offset: usize = @intCast(endian.loadInt(frame[4..8], .little));
+        @memcpy(flash[offset..][0..len], frame[packet.t76_code_frame_header_len..][0..len]);
+        try completeTransfer(&op, &.{});
+    }
+    for ([_]u32{ packet.short_command_len, packet.begin_len, packet.short_command_len }) |len| {
+        try expectNextTransfer(&op, .out, endpoints.command, len);
+        try completeTransfer(&op, &.{});
+    }
+    const status: [packet.status_len]u8 = @splat(0);
+    try expectNextTransfer(&op, .in, endpoints.command, status.len);
+    try completeTransfer(&op, &status);
+    try expectNextTransfer(&op, .out, endpoints.command, packet.t76_code_frame_header_len);
+    try std.testing.expectEqual(@as(u64, 512), endian.loadInt(op.command[2..4], .little));
+    try std.testing.expectEqual(@as(u64, 2), endian.loadInt(op.command[8..12], .little));
+    try completeTransfer(&op, &.{});
+    try expectNextTransfer(&op, .in, endpoints.payload, 512);
+    try completeTransfer(&op, flash[0..512]);
+    try expectNextTransfer(&op, .in, endpoints.payload, 512);
+    var truncated = op;
+    try std.testing.expectError(error.ShortRead, completeTransfer(&truncated, flash[512..513]));
+    try completeTransfer(&op, flash[512..]);
+    try std.testing.expectEqualSlices(u8, &image, &readback);
+    try std.testing.expectEqual(@as(u8, 0xff), flash[513]);
+    try std.testing.expectEqual(State.send_final_end, op.state);
+    for (0..2) |_| {
+        try expectNextTransfer(&op, .out, endpoints.command, packet.short_command_len);
+        try completeTransfer(&op, &.{});
+    }
+    const ack: [packet.short_command_len]u8 = @splat(0);
+    try expectNextTransfer(&op, .in, endpoints.command, ack.len);
+    try completeTransfer(&op, &ack);
+    try std.testing.expectEqual(State.done, op.state);
+}
+
+test "T76 rejects an unreadable final frame before starting an upload" {
+    var device = try catalog.find("AT28C64B", .t76);
+    device.code_memory_size = 65;
+    device.read_buffer_size = 64;
+    var op = Operation{
+        .kind = .read,
+        .requested_programmer = .t76,
+        .device = device,
+        .descriptor = device.descriptor(.t76),
+        .memory = .code,
+        .state = .recv_info,
+    };
+    var info: [packet.system_info_response_min_len]u8 = @splat(0);
+    info[4] = 1;
+    info[6] = 8;
+    try std.testing.expectError(error.InvalidInput, completeTransfer(&op, &info));
+    try std.testing.expect(!op.t76_fpga_dirty);
+}
+
 test "T56 Wasm read, blank-check, and verify paths poll block status" {
-    var read_data = [_]u8{0} ** 4;
+    var read_data: [4]u8 = @splat(0);
     var read_op = Operation{
         .kind = .read,
         .requested_programmer = .t56,
@@ -2321,7 +2514,7 @@ test "T56 Wasm read, blank-check, and verify paths poll block status" {
     try std.testing.expectEqual(State.blank_send_read_status, blank_op.state);
 
     var expected = [_]u8{ 1, 2, 3, 4 };
-    var actual = [_]u8{0} ** 4;
+    var actual: [4]u8 = @splat(0);
     var verify_op = Operation{
         .kind = .write,
         .requested_programmer = .t56,
@@ -2350,7 +2543,7 @@ test "T76 Wasm erase requires the full response frame" {
         .memory = .code,
         .state = .recv_erase,
     };
-    var response = [_]u8{0} ** packet.erase_response_len;
+    var response: [packet.erase_response_len]u8 = @splat(0);
 
     try std.testing.expectError(error.ShortRead, checkEraseResponse(&op, response[0 .. response.len - 1]));
     try std.testing.expectEqual(@as(usize, packet.erase_response_len), op.short_read_required);
@@ -2375,7 +2568,7 @@ test "T76 Wasm rejects disabling mandatory readback verification" {
         .verify = false,
         .t76_algorithm = &algorithm,
     };
-    var info = [_]u8{0} ** packet.system_info_response_len;
+    var info: [packet.system_info_response_len]u8 = @splat(0);
     info[4] = 1;
     info[6] = 8;
 
@@ -2427,7 +2620,7 @@ test "auto pin check on T56 fails as unavailable before requesting an algorithm"
         .memory = .code,
         .state = .recv_info,
     };
-    var info = [_]u8{0} ** packet.system_info_response_min_len;
+    var info: [packet.system_info_response_min_len]u8 = @splat(0);
     info[4] = 1;
     info[6] = 6;
     try std.testing.expectError(error.PinCheckUnavailable, completeTransfer(&op, &info));
@@ -2488,4 +2681,89 @@ test "aborting between T56 write command and page payload cannot send END on EP1
     try completeTransfer(&op, &.{});
     try std.testing.expectEqual(@as(u32, 0), abortOperation(&op));
     try std.testing.expectEqual(State.send_abort_end, op.state);
+}
+
+test "T56 and T76 read a ROM through the full operation with a synthetic algorithm" {
+    const Driver = struct {
+        fn send(op: *Operation, len: u32) !void {
+            try expectNextTransfer(op, .out, endpoints.command, len);
+            try completeTransfer(op, &.{});
+        }
+
+        fn receive(op: *Operation, endpoint: u8, len: u32, bytes: []const u8) !void {
+            try expectNextTransfer(op, .in, endpoint, len);
+            try completeTransfer(op, bytes);
+        }
+
+        fn status(op: *Operation) !void {
+            try send(op, packet.short_command_len);
+            try receive(op, endpoints.command, packet.status_len, &@as([packet.status_len]u8, @splat(0)));
+        }
+    };
+
+    var algorithm: [512]u8 = @splat(0x3c);
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(&algorithm, &digest, .{});
+    var image: [128]u8 = undefined;
+    for (&image, 0..) |*byte, offset| byte.* = @intCast(offset);
+
+    for ([_]model.Programmer{ .t56, .t76 }) |programmer| {
+        const rom = if (programmer == .t56) image[0..65] else image[0..];
+        var device = try catalog.find("AT28C64B", programmer);
+        device.code_memory_size = @intCast(rom.len);
+        device.read_buffer_size = 64;
+        const requirement: @import("../catalog/schema.zig").AlgorithmRequirement = .{ .name = "TEST", .size = algorithm.len, .sha256 = digest };
+        if (programmer == .t56) device.t56_algorithm = requirement else device.t76_algorithm = requirement;
+        var op = Operation{
+            .kind = .read,
+            .requested_programmer = .auto,
+            .device = device,
+            .descriptor = device.descriptor(.auto),
+            .memory = .code,
+            .t56_algorithm = if (programmer == .t56) &algorithm else &.{},
+            .t76_algorithm = if (programmer == .t76) &algorithm else &.{},
+        };
+        defer allocator().free(op.data);
+
+        var info: [packet.system_info_response_min_len]u8 = @splat(0);
+        info[4] = 1;
+        info[6] = if (programmer == .t56) 6 else 8;
+        try Driver.send(&op, packet.system_info_request_len);
+        try Driver.receive(&op, endpoints.command, packet.system_info_response_len, &info);
+        if (programmer == .t56) {
+            try Driver.send(&op, packet.bitstream_header_len);
+            try Driver.send(&op, algorithm.len);
+        } else {
+            const ack: [packet.short_command_len]u8 = @splat(0);
+            try Driver.send(&op, packet.short_command_len);
+            try Driver.receive(&op, endpoints.command, ack.len, &ack);
+            try Driver.send(&op, packet.t76_bitstream_packet_len);
+            try Driver.send(&op, packet.t76_bitstream_packet_len);
+            try Driver.send(&op, packet.short_command_len);
+            try Driver.receive(&op, endpoints.command, ack.len, &ack);
+        }
+
+        try Driver.send(&op, packet.begin_len);
+        try Driver.status(&op);
+        if (programmer == .t56) {
+            for ([_][]const u8{ rom[0..64], rom[64..] }) |chunk| {
+                try Driver.send(&op, packet.short_command_len);
+                try Driver.receive(&op, endpoints.command, @intCast(chunk.len + packet.t56_read_status_slop), chunk);
+                try Driver.status(&op);
+            }
+        } else {
+            try Driver.send(&op, packet.t76_code_frame_header_len);
+            try Driver.receive(&op, endpoints.payload, 64, rom[0..64]);
+            try Driver.receive(&op, endpoints.payload, 64, rom[64..]);
+        }
+
+        try Driver.send(&op, packet.short_command_len);
+        if (programmer == .t76) {
+            try Driver.send(&op, packet.short_command_len);
+            const ack: [packet.short_command_len]u8 = @splat(0);
+            try Driver.receive(&op, endpoints.command, ack.len, &ack);
+        }
+        try std.testing.expectEqual(TransferKind.done, (try nextTransfer(&op)).kind);
+        try std.testing.expectEqualSlices(u8, rom, op.data);
+    }
 }

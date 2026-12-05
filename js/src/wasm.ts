@@ -1,5 +1,5 @@
 import { waitForCallback } from "./cancellation";
-import { type XgecuErrorCode, XgecuWebUSBError, xgecuErrorCodeFromAbi } from "./errors";
+import { type XgecuErrorCode, XgecuWebUSBError, assertUsbResponseLength, xgecuErrorCodeFromAbi } from "./errors";
 import type { DeviceDetail, DeviceListQuery, DeviceSummary, MemoryKind, ProgrammerKind, RomProgressEvent, RomProgressHandler, RomOperationPhase } from "./types";
 
 export interface WasmExports {
@@ -157,6 +157,7 @@ export class WasmBridge {
     if (!(response instanceof Uint8Array)) {
       throw new XgecuWebUSBError("The programmer returned no system info.", "UnsupportedProgrammer");
     }
+    assertUsbResponseLength(COMMAND_ENDPOINT, SYSTEM_INFO_RESPONSE_LEN, response.byteLength);
     return this.programmerFromSystemInfo(response);
   }
 
@@ -316,44 +317,9 @@ export class WasmBridge {
           await emitProgress();
           return this.operationResultBytes(handle).slice();
         }
-        if (kind === 1) {
-          const endpoint = this.exports.mp_transfer_endpoint(handle);
-          const data = this.memoryBytes(this.exports.mp_transfer_ptr(handle), this.exports.mp_transfer_len(handle)).slice();
-          try {
-            await performTransfer({ direction: "out", endpoint, data });
-          } catch (error) {
-            this.exports.mp_operation_complete(handle, 1, 0, 0);
-            throw error;
-          }
-          const rc = this.exports.mp_operation_complete(handle, 0, 0, 0);
-          if (rc !== 0) {
-            throw this.operationError(handle);
-          }
-          await emitProgress();
-          continue;
-        }
-        if (kind === 2) {
-          const endpoint = this.exports.mp_transfer_endpoint(handle);
-          const length = this.exports.mp_transfer_len(handle);
-          let result: Uint8Array | void;
-          try {
-            result = await performTransfer({ direction: "in", endpoint, length });
-          } catch (error) {
-            this.exports.mp_operation_complete(handle, 1, 0, 0);
-            throw error;
-          }
-          const bytes = this.stableInput(result instanceof Uint8Array ? result : undefined);
-          let rc = 0;
-          this.withBytes(bytes, (ptr) => {
-            rc = this.exports.mp_operation_complete(handle, 0, ptr, bytes.byteLength);
-          });
-          if (rc !== 0) {
-            throw this.operationError(handle);
-          }
-          await emitProgress();
-          continue;
-        }
-        throw this.operationError(handle);
+        if (kind !== 1 && kind !== 2) throw this.operationError(handle);
+        await this.completeUsbTransfer(handle, kind, performTransfer);
+        await emitProgress();
       }
     } catch (error) {
       const abortStatus = this.exports.mp_operation_abort(handle);
@@ -451,34 +417,39 @@ export class WasmBridge {
     return handle;
   }
 
-  private async drainCleanupBestEffort(handle: number, performTransfer: UsbTransferHandler): Promise<boolean> {
+  private async completeUsbTransfer(handle: number, kind: 1 | 2, performTransfer: UsbTransferHandler): Promise<void> {
+    const endpoint = this.exports.mp_transfer_endpoint(handle);
+    const length = this.exports.mp_transfer_len(handle);
+    const transfer: UsbTransfer = kind === 1
+      ? { direction: "out", endpoint, data: this.memoryBytes(this.exports.mp_transfer_ptr(handle), length).slice() }
+      : { direction: "in", endpoint, length };
+
+    let result: Uint8Array | void;
     try {
-      return await this.drainCleanup(handle, performTransfer);
-    } catch {
-      return false;
+      result = await performTransfer(transfer);
+      if (kind === 2 && result instanceof Uint8Array) assertUsbResponseLength(endpoint, length, result.byteLength);
+    } catch (error) {
+      this.exports.mp_operation_complete(handle, 1, 0, 0);
+      throw error;
     }
+    const bytes = kind === 2 && result instanceof Uint8Array ? this.stableInput(result) : undefined;
+    const rc = bytes
+      ? this.withBytes(bytes, (ptr) => this.exports.mp_operation_complete(handle, 0, ptr, bytes.byteLength))
+      : this.exports.mp_operation_complete(handle, 0, 0, 0);
+    if (rc !== 0) throw this.operationError(handle);
   }
 
-  private async drainCleanup(handle: number, performTransfer: UsbTransferHandler): Promise<boolean> {
-    for (let step = 0; step < 4; step += 1) {
-      const kind = this.exports.mp_operation_next(handle);
-      if (kind === 0 || kind === 3) return true;
-      if (kind === 1) {
-        const endpoint = this.exports.mp_transfer_endpoint(handle);
-        const data = this.memoryBytes(this.exports.mp_transfer_ptr(handle), this.exports.mp_transfer_len(handle)).slice();
-        await performTransfer({ direction: "out", endpoint, data });
-        this.exports.mp_operation_complete(handle, 0, 0, 0);
-        continue;
+  private async drainCleanupBestEffort(handle: number, performTransfer: UsbTransferHandler): Promise<boolean> {
+    try {
+      // The longest abort sequence is T76 END, reset OUT, reset acknowledgment IN.
+      for (let step = 0; step < 4; step += 1) {
+        const kind = this.exports.mp_operation_next(handle);
+        if (kind === 0 || kind === 3) return true;
+        if (kind !== 1 && kind !== 2) return false;
+        await this.completeUsbTransfer(handle, kind, performTransfer);
       }
-      if (kind === 2) {
-        const endpoint = this.exports.mp_transfer_endpoint(handle);
-        const length = this.exports.mp_transfer_len(handle);
-        const result = await performTransfer({ direction: "in", endpoint, length });
-        const bytes = this.stableInput(result instanceof Uint8Array ? result : undefined);
-        this.withBytes(bytes, (ptr) => {
-          this.exports.mp_operation_complete(handle, 0, ptr, bytes.byteLength);
-        });
-      }
+    } catch {
+      // A cleanup command or acknowledgment failed. The caller quarantines the device.
     }
     return false;
   }

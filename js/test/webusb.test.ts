@@ -91,6 +91,13 @@ describe("performWebUSBTransfer", () => {
     });
   });
 
+  it("rejects a USB adapter response longer than the requested transfer", async () => {
+    const device = new FakeDevice();
+    device.in = [new Uint8Array(5)];
+    await expect(performWebUSBTransfer(device, { direction: "in", endpoint: 1, length: 4 }))
+      .rejects.toMatchObject({ code: "WebUSBTransferFailed" });
+  });
+
   it("rejects failed OUT transfers", async () => {
     const device = new FakeDevice();
     device.outStatus = "stall";
@@ -383,6 +390,49 @@ describe("BrowserXgecuWebUSB", () => {
 
     expect(device.releaseInterface).toHaveBeenCalledWith(0);
     expect(device.opened).toBe(false);
+  });
+
+  it("reclaims interface 0 when another user of the USB device released it", async () => {
+    const device = new FakeDevice();
+    device.opened = true;
+    const alternate = { alternateSetting: 0, endpoints: [
+      { endpointNumber: 1, direction: "in", type: "bulk" },
+      { endpointNumber: 1, direction: "out", type: "bulk" }
+    ] as const };
+    const usbInterface = { interfaceNumber: 0, alternate, alternates: [alternate], claimed: false };
+    device.configuration = { configurationValue: 1, interfaces: [usbInterface] };
+    device.claimInterface.mockImplementation(async () => { usbInterface.claimed = true; });
+    device.releaseInterface.mockImplementation(async () => { usbInterface.claimed = false; });
+    const api = new BrowserXgecuWebUSB(fakeWasm(), fakeUsb(device));
+    const connection = await api.connectProgrammer(device);
+    await device.releaseInterface(0);
+    await api.identifyProgrammer(connection);
+    expect(usbInterface.claimed).toBe(true);
+    expect(device.claimInterface).toHaveBeenCalledTimes(2);
+    await connection.close();
+    expect(usbInterface.claimed).toBe(false);
+    expect(device.opened).toBe(true);
+  });
+
+  it("prevents new wrappers from attaching while the last connection closes", async () => {
+    const device = new FakeDevice();
+    const api = new BrowserXgecuWebUSB(fakeWasm(), fakeUsb(device));
+    const connection = await api.connectProgrammer(device);
+    let finishRelease!: () => void;
+    device.releaseInterface.mockImplementationOnce(() => new Promise<void>((resolve) => { finishRelease = resolve; }));
+    const closing = connection.close();
+    try {
+      expect(() => new WebUSBProgrammerConnection(device)).toThrowError(
+        expect.objectContaining({ code: "OperationInProgress" })
+      );
+      await expect(api.connectProgrammer(device)).rejects.toMatchObject({ code: "OperationInProgress" });
+    } finally {
+      finishRelease();
+      await closing;
+    }
+    const reopened = await api.connectProgrammer(device);
+    expect(reopened.opened).toBe(true);
+    await reopened.close();
   });
 
   it("retains a caller-opened interface claim for retry when release fails", async () => {

@@ -38,7 +38,7 @@ async function decodeRequirement(xml: string, requirement: AlgorithmRequirement)
   const maxInflatedSize = requirement.programmer === "t76" ? requirement.size * 2 + ALGORITHM_HEADER_SIZE : requirement.size;
   const inflated = await inflateGzip(compressed, maxInflatedSize);
   validateCrc(inflated);
-  const payload = requirement.programmer === "t56" ? padT56(inflated) : expandT76(inflated);
+  const payload = requirement.programmer === "t56" ? padT56(inflated) : expandT76(inflated, requirement.size);
   if (payload.byteLength !== requirement.size) {
     throw new XgecuWebUSBError(
       `${requirement.programmer.toUpperCase()} ${requirement.name} decoded to ${payload.byteLength} bytes; the catalog requires ${requirement.size}.`,
@@ -142,12 +142,16 @@ function padT56(payload: Uint8Array): Uint8Array {
   return out;
 }
 
-function expandT76(payload: Uint8Array): Uint8Array {
+function expandT76(payload: Uint8Array, expectedSize: number): Uint8Array {
   if (payload.byteLength < ALGORITHM_HEADER_SIZE) {
     throw new XgecuWebUSBError("The T76 algorithm payload header is truncated.", "InvalidAlgorithm");
   }
-  const out = new Uint8Array(readU32(payload, 0));
-  if (out.byteLength === 0) throw new XgecuWebUSBError("The T76 algorithm payload declares an empty bitstream.", "InvalidAlgorithm");
+  const declaredSize = readU32(payload, 0);
+  if (declaredSize === 0) throw new XgecuWebUSBError("The T76 algorithm payload declares an empty bitstream.", "InvalidAlgorithm");
+  if (declaredSize !== expectedSize) {
+    throw new XgecuWebUSBError(`The T76 algorithm declares ${declaredSize} bytes, but the catalog requires ${expectedSize}.`, "InvalidAlgorithm");
+  }
+  const out = new Uint8Array(expectedSize);
   let inputOffset = ALGORITHM_HEADER_SIZE;
   let outputOffset = 0;
   while (inputOffset < payload.byteLength) {
