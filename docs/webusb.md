@@ -39,7 +39,7 @@ T56 and T76 transactions require a user-local algorithm bitstream. Catalog recor
 The T56 ABI emits a header followed by the padded bitstream. T76 uses acknowledged begin/end frames with 504-byte chunks and resets the FPGA during final or abort cleanup.
 T76 reads use the frame width sent at the start of the stream. When verifying a partial image, the SDK receives the whole last frame and compares only the bytes belonging to the image.
 
-An interrupted T76 command can leave an earlier reply waiting on the command endpoint. Its success byte looks like a successful FPGA reset reply. The SDK attempts the reset and quarantines the connection when it cannot tell which command the reply belongs to.
+An interrupted T76 command can leave an earlier reply waiting on the command endpoint. Its success byte looks like a successful FPGA reset reply. If a status, chip ID, or erase reply is too short to identify, the SDK still sends the reset and quarantines the connection because the next reply could belong to the earlier command.
 
 Supported programmer hardware is limited to T48/T56 (`0xa466:0x0a53`) and T76 (`0xa466:0x1a86`). The browser chooser filters by those USB IDs, then the Wasm session probe rejects unsupported programmer models.
 The session probe also rejects bootloader mode before ROM operations begin.

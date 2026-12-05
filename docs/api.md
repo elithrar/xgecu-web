@@ -352,7 +352,7 @@ The native Zig `Transport` vtable reports the number of bytes transferred for co
 
 For native T76 code reads and writes, start at address zero and supply the total operation size on each block. Use the descriptor's read or write buffer size for each block and shorten the final caller buffer to the remaining logical bytes. T76 reads return full wire frames. The library consumes the entire final frame and copies the requested prefix. The declared operation and every wire read must fit within the chip. Partial reads use 1 KiB of stack scratch for catalog profiles. Custom read frames wider than 1 KiB use a separate 65,535-byte stack buffer for a partial final read.
 
-An interrupted T76 algorithm upload triggers a best-effort FPGA reset. Upload and reset acknowledgments have the same format. If an earlier acknowledgment could still be queued, or the final reset fails, the library closes the transport. An ambiguous transfer during a T76 status check, chip ID read, or erase returns `T76ReplyUncertain`. The library attempts to end the transaction and reset the FPGA, then closes the transport. Disconnect USB power before reusing a programmer closed under these conditions.
+An interrupted T76 algorithm upload triggers a best-effort FPGA reset. Upload and reset acknowledgments have the same format. If an earlier acknowledgment could still be queued, or the final reset fails, the library closes the transport. A failed transfer or an incomplete reply during a T76 status check, chip ID read, or erase returns `T76ReplyUncertain`. The library attempts to end the transaction and reset the FPGA, then closes the transport. Disconnect USB power before reusing a programmer closed under these conditions.
 
 ### Native Zig SPI autodetection
 

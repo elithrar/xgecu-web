@@ -213,7 +213,7 @@ pub fn getChipId(trans: transport.Transport, chip_id_bytes_count: u8) Error!Chip
     var response: [packet.chip_id_len]u8 = @splat(0);
     const received = try transactionReply(trans, &request, &response);
     const id_length = @min(chip_id_bytes_count, 4);
-    if (received < 2 + id_length) return transport.Error.Io;
+    if (received < 2 + id_length) return discardUncertainReply(trans);
     const id_type = response[0];
     const value: u32 = if (id_length == 0) 0 else switch (id_type) {
         3, 4 => @intCast(endian.loadInt(response[2 .. 2 + id_length], .little)),
@@ -229,7 +229,12 @@ pub fn erase(trans: transport.Transport, num_fuses: u8, pld: u8) Error!void {
     msg[4] = pld;
     var response: [packet.erase_response_len]u8 = @splat(0);
     const received = try transactionReply(trans, &msg, &response);
-    try checkResponseValidation(capabilities.validateEraseResponse(.t76, response[0..received]));
+    return switch (capabilities.validateEraseResponse(.t76, response[0..received])) {
+        .ok => {},
+        .short => discardUncertainReply(trans),
+        .overcurrent => error.Overcurrent,
+        .programmer_status_error => error.ProgrammerStatusError,
+    };
 }
 
 pub fn protectOff(trans: transport.Transport) Error!void {
@@ -249,28 +254,20 @@ pub fn requestStatus(trans: transport.Transport) Error!Status {
     request[0] = command.request_status;
     var response: [packet.status_len]u8 = @splat(0);
     const received = try transactionReply(trans, &request, &response);
-    return capabilities.parseStatus(response[0..received]) orelse transport.Error.Io;
+    return capabilities.parseStatus(response[0..received]) orelse discardUncertainReply(trans);
 }
 
 fn transactionReply(trans: transport.Transport, request: []const u8, response: []u8) Error!usize {
-    // A failed transfer can leave a reply queued for the next command.
-    // Ask the programmer to power down, then discard the uncertain link.
-    errdefer {
-        endTransaction(trans) catch {};
-        sendFpgaReset(trans) catch {};
-        trans.close();
-    }
-    trans.send(request) catch return error.T76ReplyUncertain;
-    return trans.recv(response) catch error.T76ReplyUncertain;
+    trans.send(request) catch return discardUncertainReply(trans);
+    return trans.recv(response) catch discardUncertainReply(trans);
 }
 
-fn checkResponseValidation(validation: capabilities.ResponseValidation) Error!void {
-    return switch (validation) {
-        .ok => {},
-        .short => transport.Error.Io,
-        .overcurrent => Error.Overcurrent,
-        .programmer_status_error => Error.ProgrammerStatusError,
-    };
+fn discardUncertainReply(trans: transport.Transport) error{T76ReplyUncertain} {
+    // A failed transfer or incomplete reply leaves reset confirmation ambiguous.
+    endTransaction(trans) catch {};
+    sendFpgaReset(trans) catch {};
+    trans.close();
+    return error.T76ReplyUncertain;
 }
 
 fn readBitstreamAck(trans: transport.Transport, buffer: *[packet.t76_bitstream_packet_len]u8, reply_pending: *bool) Error!void {
@@ -511,10 +508,15 @@ test "T76 protection commands do not poll status" {
 test "T76 closes on ambiguous transaction replies after best-effort power-down" {
     const response: [packet.status_len]u8 = @splat(0);
     for ([_]u8{ command.request_status, command.read_id, command.erase }) |opcode| {
-        for ([_]bool{ false, true }) |lose_reply| {
+        const Failure = enum { short_send, failed_recv, short_reply };
+        for ([_]Failure{ .short_send, .failed_recv, .short_reply }) |failure| {
             var fake = transport.FakeTransport.init(std.testing.allocator, &response);
             defer fake.deinit();
-            if (lose_reply) fake.fail_recv_call = 1 else fake.short_send_call = 1;
+            switch (failure) {
+                .short_send => fake.short_send_call = 1,
+                .failed_recv => fake.fail_recv_call = 1,
+                .short_reply => fake.response = response[0..1],
+            }
             switch (opcode) {
                 command.request_status => try std.testing.expectError(error.T76ReplyUncertain, requestStatus(fake.transport())),
                 command.read_id => try std.testing.expectError(error.T76ReplyUncertain, getChipId(fake.transport(), 2)),
@@ -522,7 +524,7 @@ test "T76 closes on ambiguous transaction replies after best-effort power-down" 
                 else => unreachable,
             }
             try std.testing.expectEqualSlices(u8, &.{ opcode, command.end_transaction, command.write_bitstream }, fake.sent_frame_heads.items);
-            try std.testing.expectEqual(@as(usize, @intFromBool(lose_reply)), fake.recv_calls);
+            try std.testing.expectEqual(@as(usize, @intFromBool(failure != .short_send)), fake.recv_calls);
             try std.testing.expectEqual(@as(usize, 1), fake.close_count);
         }
     }

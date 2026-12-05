@@ -1202,16 +1202,15 @@ fn checkT76Ack(op: *Operation, data: []const u8) !void {
 }
 
 fn checkStatus(op: *Operation, data: []const u8) !void {
-    op.t76_reply = .none;
     try checkResponseValidation(op, data.len, capabilities.validateStatusResponse(data));
 }
 
 fn checkEraseResponse(op: *Operation, data: []const u8) !void {
-    op.t76_reply = .none;
     try checkResponseValidation(op, data.len, capabilities.validateEraseResponse(op.programmer, data));
 }
 
 fn checkResponseValidation(op: *Operation, actual: usize, validation: capabilities.ResponseValidation) !void {
+    if (validation != .short) op.t76_reply = .none;
     return switch (validation) {
         .ok => {},
         .short => |required| {
@@ -1224,12 +1223,12 @@ fn checkResponseValidation(op: *Operation, actual: usize, validation: capabiliti
 }
 
 fn checkChipId(op: *Operation, data: []const u8) !void {
-    op.t76_reply = .none;
     const required = 2 + op.device.chip_id_bytes_count;
     if (data.len < required) {
         setShortRead(op, data.len, required);
         return error.ShortRead;
     }
+    op.t76_reply = .none;
     const id_type = data[0];
     const id_len = @min(op.device.chip_id_bytes_count, 4);
     const byte_order: endian.Endian = if (id_type == 3 or id_type == 4) .little else .big;
@@ -2307,6 +2306,39 @@ test "a queued T76 upload reply cannot confirm an abort reset after failed OUT o
         try std.testing.expect(op.t76_fpga_dirty);
         try std.testing.expectEqual(State.failed, cleanupState(&op));
         try std.testing.expectEqual(@as(u8, 1), replies.items[0][1]);
+    }
+}
+
+test "a short T76 transaction reply keeps a later reply from confirming reset" {
+    const device = catalog.devices[0];
+    for ([_]State{ .send_begin_status, .send_chip_id, .send_erase }) |state| {
+        var op = Operation{
+            .kind = .write,
+            .requested_programmer = .t76,
+            .programmer = .t76,
+            .device = device,
+            .descriptor = device.descriptor(.t76),
+            .memory = .code,
+            .state = state,
+            .transaction_open = true,
+            .t76_fpga_dirty = true,
+        };
+        try std.testing.expectEqual(TransferKind.out, (try nextTransfer(&op)).kind);
+        try completeTransfer(&op, &.{});
+        try std.testing.expectEqual(TransferKind.in, (try nextTransfer(&op)).kind);
+        try std.testing.expectError(error.ShortRead, completeTransfer(&op, &.{0}));
+
+        op.state = cleanupState(&op);
+        try expectNextTransfer(&op, .out, endpoints.command, packet.short_command_len);
+        try std.testing.expectEqual(command.end_transaction, op.command[0]);
+        try completeTransfer(&op, &.{});
+        try expectNextTransfer(&op, .out, endpoints.command, packet.short_command_len);
+        try std.testing.expectEqualSlices(u8, &.{ command.write_bitstream, 0xaf }, op.command[0..2]);
+        try completeTransfer(&op, &.{});
+        try expectNextTransfer(&op, .in, endpoints.command, packet.short_command_len);
+        const ack: [packet.short_command_len]u8 = @splat(0);
+        try std.testing.expectError(error.AmbiguousResetAcknowledgment, completeTransfer(&op, &ack));
+        try std.testing.expect(op.t76_fpga_dirty);
     }
 }
 
