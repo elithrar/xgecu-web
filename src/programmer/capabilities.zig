@@ -135,7 +135,7 @@ test "protocol capability table captures programmer guardrail differences" {
 
 test "erase response validation preserves each programmer's contract" {
     const testing = @import("std").testing;
-    var response = [_]u8{0} ** packet.erase_response_len;
+    var response: [packet.erase_response_len]u8 = @splat(0);
 
     try testing.expectEqual(ResponseValidation{ .short = 8 }, validateEraseResponse(.t48, response[0..7]));
     try testing.expectEqual(ResponseValidation.ok, validateEraseResponse(.t48, response[0..8]));

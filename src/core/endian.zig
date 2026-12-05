@@ -33,7 +33,7 @@ pub fn loadInt(input: []const u8, endian: Endian) u64 {
 }
 
 test "load and store little endian widths used by protocols" {
-    var buffer = [_]u8{0} ** 8;
+    var buffer: [8]u8 = @splat(0);
     storeInt(buffer[0..3], 0x123456, .little);
     try std.testing.expectEqualSlices(u8, &.{ 0x56, 0x34, 0x12 }, buffer[0..3]);
     try std.testing.expectEqual(@as(u64, 0x123456), loadInt(buffer[0..3], .little));
@@ -44,7 +44,7 @@ test "load and store little endian widths used by protocols" {
 }
 
 test "load and store big endian widths used by IDs" {
-    var buffer = [_]u8{0} ** 8;
+    var buffer: [8]u8 = @splat(0);
     storeInt(buffer[0..3], 0x123456, .big);
     try std.testing.expectEqualSlices(u8, &.{ 0x12, 0x34, 0x56 }, buffer[0..3]);
     try std.testing.expectEqual(@as(u64, 0x123456), loadInt(buffer[0..3], .big));
@@ -52,7 +52,7 @@ test "load and store big endian widths used by IDs" {
 
 test "round trip all supported integer widths" {
     const value: u64 = 0x0123456789abcdef;
-    var buffer = [_]u8{0} ** 8;
+    var buffer: [8]u8 = @splat(0);
     for (1..9) |width| {
         const mask = if (width == 8) ~@as(u64, 0) else (@as(u64, 1) << @intCast(width * 8)) - 1;
         storeInt(buffer[0..width], value, .little);

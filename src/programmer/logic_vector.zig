@@ -14,7 +14,7 @@ pub fn transfer(trans: transport.Transport, vcc_index: u8, pull_down: bool, pin_
     const pin_len: usize = pin_count;
     const max_frame_pins = 2 * (packet.logic_vector_len - packet.short_command_len);
     if (states.len < pin_len or out.len < pin_len or pin_count > max_frame_pins) return error.ShortVector;
-    var msg = [_]u8{0xff} ** packet.logic_vector_len;
+    var msg: [packet.logic_vector_len]u8 = @splat(0xff);
     msg[0] = command.logic_ic_test_vector;
     msg[1] = vcc_index;
     if (pull_down) msg[1] |= 0x80;

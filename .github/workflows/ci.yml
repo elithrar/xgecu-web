@@ -14,7 +14,7 @@ jobs:
 
       - uses: mlugg/setup-zig@v2
         with:
-          version: 0.16.0
+          version: 0.17.1
 
       - uses: pnpm/action-setup@v4
 
@@ -35,14 +35,17 @@ jobs:
       - name: Zig tests
         run: pnpm run test:zig
 
+      - name: Wasm32 Zig tests
+        run: pnpm run test:wasm
+
       - name: JS typecheck
         run: pnpm typecheck
 
-      - name: JS tests
-        run: pnpm run test:js
-
       - name: Package build
         run: pnpm build
+
+      - name: JS tests against rebuilt Wasm
+        run: pnpm run test:js
 
       - name: Package artifact drift check
         run: git diff --exit-code -- dist

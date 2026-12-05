@@ -63,32 +63,37 @@ pub fn expandT76(allocator: std.mem.Allocator, compressed: []const u8) ![]u8 {
     if (compressed.len < algo_data_offset) return error.InvalidAlgorithm;
     const output_len: usize = @intCast(endian.loadInt(compressed[algo_size_offset .. algo_size_offset + 4], .little));
     if (output_len == 0) return error.InvalidAlgorithm;
+    const words = compressed[algo_data_offset..];
+    // Verify the declared length against the entire run stream before allocating.
+    try decodeT76Words(words, output_len, null);
     const out = try allocator.alloc(u8, output_len);
     errdefer allocator.free(out);
     @memset(out, 0);
-
-    var input_index: usize = algo_data_offset;
-    var output_index: usize = 0;
-    while (input_index < compressed.len) {
-        if (input_index + 2 > compressed.len) return error.InvalidAlgorithm;
-        const value: u16 = @intCast(endian.loadInt(compressed[input_index .. input_index + 2], .little));
-        input_index += 2;
-        if (value != 0) {
-            if (output_index + 2 > out.len) return error.InvalidAlgorithm;
-            endian.storeInt(out[output_index .. output_index + 2], value, .little);
-            output_index += 2;
-            continue;
-        }
-        if (input_index + 2 > compressed.len) return error.InvalidAlgorithm;
-        const zero_words: usize = @intCast(endian.loadInt(compressed[input_index .. input_index + 2], .little));
-        input_index += 2;
-        const zero_bytes = std.math.mul(usize, zero_words, 2) catch return error.InvalidAlgorithm;
-        if (output_index + zero_bytes > out.len) return error.InvalidAlgorithm;
-        output_index += zero_bytes;
-    }
-    // Vendor T76 payloads may declare an odd final byte; calloc semantics leave it zero.
-    if (output_index != out.len and output_index + 1 != out.len) return error.InvalidAlgorithm;
+    try decodeT76Words(words, output_len, out);
     return out;
+}
+
+fn decodeT76Words(words: []const u8, output_len: usize, out: ?[]u8) error{InvalidAlgorithm}!void {
+    var input = words;
+    var offset: usize = 0;
+    while (input.len != 0) {
+        if (input.len < 2) return error.InvalidAlgorithm;
+        const word = input[0..2];
+        input = input[2..];
+        if (word[0] == 0 and word[1] == 0) {
+            if (input.len < 2) return error.InvalidAlgorithm;
+            const zeros: usize = @intCast(endian.loadInt(input[0..2], .little));
+            input = input[2..];
+            if (zeros > (output_len - offset) / 2) return error.InvalidAlgorithm;
+            offset += zeros * 2;
+        } else {
+            if (output_len - offset < 2) return error.InvalidAlgorithm;
+            if (out) |dest| @memcpy(dest[offset..][0..2], word);
+            offset += 2;
+        }
+    }
+    // Some vendor streams declare one trailing zero byte after the last word.
+    if (output_len - offset > 1) return error.InvalidAlgorithm;
 }
 
 test "decode base64 payload" {
@@ -98,9 +103,9 @@ test "decode base64 payload" {
 }
 
 test "validate algorithm CRC and T56 padding" {
-    var bitstream = [_]u8{0} ** 12;
+    var bitstream: [12]u8 = @splat(0);
     endian.storeInt(bitstream[0..4], 4, .little);
-    @memcpy(bitstream[algo_data_offset..], &.{ 1, 2, 3, 4 });
+    @memcpy(bitstream[algo_data_offset..], &[_]u8{ 1, 2, 3, 4 });
     endian.storeInt(bitstream[algo_crc_offset .. algo_crc_offset + 4], crc.crc32(bitstream[algo_data_offset..], 0xffffffff), .little);
     try validateCrc(&bitstream);
 
@@ -111,7 +116,7 @@ test "validate algorithm CRC and T56 padding" {
 }
 
 test "expand T76 run-length payload including odd trailing zero" {
-    var compressed = [_]u8{0} ** 14;
+    var compressed: [14]u8 = @splat(0);
     endian.storeInt(compressed[0..4], 7, .little);
     endian.storeInt(compressed[8..10], 0x1234, .little);
     endian.storeInt(compressed[10..12], 0, .little);
@@ -120,4 +125,30 @@ test "expand T76 run-length payload including odd trailing zero" {
     const expanded = try expandT76(std.testing.allocator, &compressed);
     defer std.testing.allocator.free(expanded);
     try std.testing.expectEqualSlices(u8, &.{ 0x34, 0x12, 0, 0, 0, 0, 0 }, expanded);
+}
+
+test "decode normal T56 and T76 gzip inputs" {
+    // Same synthetic algorithm containers used by the browser provider tests.
+    const t56 = try decode(std.testing.allocator, .t56, "H4sIAAAAAAAAE2NgYGAwYjnsycjEzAIAj8SVHQwAAAA=");
+    defer std.testing.allocator.free(t56);
+    try std.testing.expectEqual(@as(usize, 512), t56.len);
+    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 0, 0x32, 0x04, 0xc3, 0x49, 1, 2, 3, 4 }, t56[0..12]);
+    try std.testing.expect(std.mem.allEqual(u8, t56[12..], 0));
+
+    const t76 = try decode(std.testing.allocator, .t76, "H4sIAAAAAAAAE2NnYGBo33vgp4kQAwMTAwBTPTk1DgAAAA==");
+    defer std.testing.allocator.free(t76);
+    try std.testing.expectEqualSlices(u8, &.{ 0x34, 0x12, 0, 0, 0, 0, 0 }, t76);
+}
+
+test "reject an inconsistent T76 size before allocating the output" {
+    var storage: [4]u8 = undefined;
+    var fixed = std.heap.FixedBufferAllocator.init(&storage);
+    const allocator = fixed.allocator();
+    var encoded = [_]u8{ 5, 0, 0, 0, 0, 0, 0, 0, 0x34, 0x12 };
+    try std.testing.expectError(error.InvalidAlgorithm, expandT76(allocator, &encoded));
+
+    encoded[0] = 3;
+    const expanded = try expandT76(allocator, &encoded);
+    defer allocator.free(expanded);
+    try std.testing.expectEqualSlices(u8, &.{ 0x34, 0x12, 0 }, expanded);
 }

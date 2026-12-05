@@ -106,53 +106,51 @@ pub fn readROM(
     options: ReadOptions,
 ) Error![]u8 {
     const info = try openSupportedSession(trans, options.programmer);
-    const device = try catalog.find(device_name, info.programmer);
+    var transaction = RomTransaction{ .programmer = info.programmer, .trans = trans };
+    return readInSession(allocator, &transaction, device_name, options) catch |err| {
+        transaction.abort(err);
+        return err;
+    };
+}
+
+fn readInSession(allocator: std.mem.Allocator, transaction: *RomTransaction, device_name: []const u8, options: ReadOptions) Error![]u8 {
+    const programmer = transaction.programmer;
+    const trans = transaction.trans;
+    const device = try catalog.find(device_name, programmer);
     const size = memorySize(device, options.memory);
-    if (size == 0) return Error.EmptyMemoryRegion;
-    const algorithm = algorithmBytes(info.programmer, options.t56_algorithm, options.t76_algorithm);
-    try validateAlgorithm(device, info.programmer, algorithm);
+    if (size == 0 or (programmer == .t76 and options.memory != .code)) return Error.EmptyMemoryRegion;
+    const descriptor = device.descriptor(programmer);
+    if (programmer == .t76 and !t76.readFits(descriptor.code_memory_size, descriptor.read_buffer_size, size)) return error.Io;
+    const algorithm = algorithmBytes(programmer, options.t56_algorithm, options.t76_algorithm);
+    try validateAlgorithm(device, programmer, algorithm);
 
     var out = try allocator.alloc(u8, size);
     errdefer allocator.free(out);
 
-    const descriptor = device.descriptor(info.programmer);
-    var t76_fpga_dirty = false;
-    errdefer if (t76_fpga_dirty) trans.quarantineOnCleanupFailure(t76.resetFpga(trans));
-    const ctx = try protocol.begin(allocator, info.programmer, trans, descriptor, algorithm);
-    t76_fpga_dirty = capabilities.forProgrammer(info.programmer).?.reset_fpga_after_operation;
+    const ctx = try transaction.begin(allocator, descriptor, algorithm);
     defer ctx.deinit(allocator);
-    var protocol_open = true;
-    errdefer if (protocol_open) trans.quarantineOnCleanupFailure(protocol.end(info.programmer, trans));
 
     const check_id = shouldCheckChipId(device, .{
         .skip = options.skip_id_check,
         .continue_on_mismatch = options.continue_on_id_mismatch,
     });
-    try checkChipId(info.programmer, trans, device, .{
+    try checkChipId(programmer, trans, device, .{
         .skip = options.skip_id_check,
         .continue_on_mismatch = options.continue_on_id_mismatch,
     });
     if (check_id) {
-        try protocol.end(info.programmer, trans);
-        protocol_open = false;
-        try protocol.beginLoaded(info.programmer, trans, descriptor);
-        protocol_open = true;
+        try transaction.restart(descriptor);
     }
 
     var offset: usize = 0;
-    const chunk_size = readChunkSize(info.programmer, descriptor);
+    const chunk_size = readChunkSize(programmer, descriptor);
     while (offset < out.len) {
         const len = @min(chunk_size, out.len - offset);
-        try protocol.readBlock(info.programmer, trans, descriptor, options.memory, @intCast(offset), out.len, out[offset .. offset + len]);
-        try checkReadStatus(info.programmer, trans);
+        try protocol.readBlock(programmer, trans, descriptor, options.memory, @intCast(offset), out.len, out[offset .. offset + len]);
+        try checkReadStatus(programmer, trans);
         offset += len;
     }
-    try protocol.end(info.programmer, trans);
-    protocol_open = false;
-    if (t76_fpga_dirty) {
-        try t76.resetFpga(trans);
-        t76_fpga_dirty = false;
-    }
+    try transaction.finish();
     return out;
 }
 
@@ -165,10 +163,20 @@ pub fn writeROM(
 ) Error!void {
     if (data.len == 0) return Error.InputEmpty;
     const info = try openSupportedSession(trans, options.programmer);
-    try validateWritePolicy(info.programmer, options);
-    const device = try catalog.find(device_name, info.programmer);
+    var transaction = RomTransaction{ .programmer = info.programmer, .trans = trans };
+    return writeInSession(allocator, &transaction, device_name, data, options) catch |err| {
+        transaction.abort(err);
+        return err;
+    };
+}
+
+fn writeInSession(allocator: std.mem.Allocator, transaction: *RomTransaction, device_name: []const u8, data: []const u8, options: WriteOptions) Error!void {
+    const programmer = transaction.programmer;
+    const trans = transaction.trans;
+    try validateWritePolicy(programmer, options);
+    const device = try catalog.find(device_name, programmer);
     const size = memorySize(device, options.memory);
-    if (size == 0) return Error.EmptyMemoryRegion;
+    if (size == 0 or (programmer == .t76 and options.memory != .code)) return Error.EmptyMemoryRegion;
     if (data.len > size) return Error.InputTooLarge;
     if (options.erase and options.memory != .code) return Error.InputTooLarge;
     if (options.erase and data.len != size) return Error.InputTooLarge;
@@ -176,86 +184,68 @@ pub fn writeROM(
     const flags = model.decodeFlags(device.flags_raw, device.voltages_raw, device.chip_info, device.protocol_id);
     if (options.unprotect_before and !flags.off_protect_before) return Error.ProtectionUnsupported;
     if (options.protect_after and !flags.protect_after) return Error.ProtectionUnsupported;
-    const algorithm = algorithmBytes(info.programmer, options.t56_algorithm, options.t76_algorithm);
-    try validateAlgorithm(device, info.programmer, algorithm);
+    const algorithm = algorithmBytes(programmer, options.t56_algorithm, options.t76_algorithm);
+    try validateAlgorithm(device, programmer, algorithm);
 
-    const descriptor = device.descriptor(info.programmer);
-    // Blank checking and T48 payload padding use the same storage at different
-    // stages. Reserve it before BEGIN so programming cannot run out after erase.
-    const blank_len = if (options.erase or device.requiresBlankBeforeWrite()) readChunkSize(info.programmer, descriptor) else 0;
-    const write_frame_len: usize = if (info.programmer == .t48) descriptor.write_buffer_size else 0;
+    const descriptor = device.descriptor(programmer);
+    // The blank check and the write frames use scratch space at different
+    // stages. Reserve both before BEGIN so programming cannot run out after erase.
+    const blank_len = if (options.erase or device.requiresBlankBeforeWrite()) readChunkSize(programmer, descriptor) else 0;
+    if (programmer == .t76) {
+        if (blank_len != 0 and !t76.readFits(descriptor.code_memory_size, descriptor.read_buffer_size, size)) return error.Io;
+        if (options.verify and !t76.readFits(descriptor.code_memory_size, descriptor.read_buffer_size, data.len)) return error.Io;
+    }
+    const write_frame_len = writeFrameSize(programmer, descriptor, data.len);
     const scratch = try allocator.alloc(u8, @max(blank_len, write_frame_len));
     defer allocator.free(scratch);
     var frame_storage = std.heap.FixedBufferAllocator.init(scratch);
-    const block_allocator = if (info.programmer == .t48) frame_storage.allocator() else allocator;
     // Reserve readback storage before BEGIN so an allocation failure cannot
     // leave a programmed target without the requested verification pass.
     const verify_buffer = if (options.verify) try allocator.alloc(u8, data.len) else null;
     defer if (verify_buffer) |buffer| allocator.free(buffer);
-    var t76_fpga_dirty = false;
-    errdefer if (t76_fpga_dirty) trans.quarantineOnCleanupFailure(t76.resetFpga(trans));
-    var protocol_open = false;
-    const first_ctx = try protocol.begin(allocator, info.programmer, trans, descriptor, algorithm);
-    t76_fpga_dirty = capabilities.forProgrammer(info.programmer).?.reset_fpga_after_operation;
-    defer first_ctx.deinit(allocator);
-    protocol_open = true;
-    errdefer if (protocol_open) trans.quarantineOnCleanupFailure(protocol.end(info.programmer, trans));
+    const ctx = try transaction.begin(allocator, descriptor, algorithm);
+    defer ctx.deinit(allocator);
 
     const chip_id_policy = ChipIdPolicy{
         .skip = options.skip_id_check,
         .continue_on_mismatch = options.continue_on_id_mismatch,
     };
     const check_id = shouldCheckChipId(device, chip_id_policy);
-    try checkChipId(info.programmer, trans, device, chip_id_policy);
+    try checkChipId(programmer, trans, device, chip_id_policy);
 
     if (check_id) {
-        try protocol.end(info.programmer, trans);
-        protocol_open = false;
-        try protocol.beginLoaded(info.programmer, trans, descriptor);
-        protocol_open = true;
+        try transaction.restart(descriptor);
     }
     // T76 firmware requires protected parallel targets to be unprotected before
     // erase, then started in a fresh transaction. The vendor software does this
     // regardless of the generic unprotect option.
-    const t76_unprotected_early = info.programmer == .t76 and flags.off_protect_before;
+    const t76_unprotected_early = programmer == .t76 and flags.off_protect_before;
     if (t76_unprotected_early) {
-        try protectOff(info.programmer, trans);
-        try protocol.end(info.programmer, trans);
-        protocol_open = false;
-        try protocol.beginLoaded(info.programmer, trans, descriptor);
-        protocol_open = true;
+        try protectOff(programmer, trans);
+        try transaction.restart(descriptor);
     }
     if (options.erase) {
-        try protocol.erase(info.programmer, trans, options.erase_num_fuses, options.erase_pld);
-        try protocol.end(info.programmer, trans);
-        protocol_open = false;
-        try protocol.beginLoaded(info.programmer, trans, descriptor);
-        protocol_open = true;
+        try protocol.erase(programmer, trans, options.erase_num_fuses, options.erase_pld);
+        try transaction.restart(descriptor);
     }
 
     if (blank_len != 0) {
-        try ensureBlank(info.programmer, trans, device, descriptor, options.memory, size, scratch[0..blank_len]);
-        try protocol.end(info.programmer, trans);
-        protocol_open = false;
-        try protocol.beginLoaded(info.programmer, trans, descriptor);
-        protocol_open = true;
+        try ensureBlank(programmer, trans, device, descriptor, options.memory, size, scratch[0..blank_len]);
+        try transaction.restart(descriptor);
     }
 
     if (options.unprotect_before and !t76_unprotected_early) {
-        try protectOff(info.programmer, trans);
-        if (capabilities.forProgrammer(info.programmer).?.status_after_protection) try checkProgrammerStatus(info.programmer, trans);
+        try protectOff(programmer, trans);
+        if (capabilities.forProgrammer(programmer).?.status_after_protection) try checkProgrammerStatus(programmer, trans);
     }
 
     var offset: usize = 0;
     const chunk_size = @max(@as(usize, descriptor.write_buffer_size), 1);
     while (offset < data.len) {
         const len = @min(chunk_size, data.len - offset);
-        protocol.writeBlock(block_allocator, info.programmer, trans, descriptor, options.memory, @intCast(offset), data.len, data[offset .. offset + len]) catch |err| {
-            if (err == error.T56WriteInterrupted) protocol_open = false;
-            return err;
-        };
-        if (capabilities.forProgrammer(info.programmer).?.status_after_write_block) {
-            const status = try protocol.requestStatus(info.programmer, trans);
+        try protocol.writeBlock(frame_storage.allocator(), programmer, trans, descriptor, options.memory, @intCast(offset), data.len, data[offset .. offset + len]);
+        if (capabilities.forProgrammer(programmer).?.status_after_write_block) {
+            const status = try protocol.requestStatus(programmer, trans);
             if (status.overcurrent != 0) return Error.Overcurrent;
             if (status.error_code != 0) return Error.ProgrammerStatusError;
         }
@@ -263,31 +253,72 @@ pub fn writeROM(
     }
 
     if (options.verify) {
-        try protocol.end(info.programmer, trans);
-        protocol_open = false;
-        try protocol.beginLoaded(info.programmer, trans, descriptor);
-        protocol_open = true;
+        try transaction.restart(descriptor);
         const actual = verify_buffer.?;
         offset = 0;
-        const read_chunk = readChunkSize(info.programmer, descriptor);
+        const read_chunk = readChunkSize(programmer, descriptor);
         while (offset < actual.len) {
             const len = @min(read_chunk, actual.len - offset);
-            try protocol.readBlock(info.programmer, trans, descriptor, options.memory, @intCast(offset), actual.len, actual[offset .. offset + len]);
-            try checkReadStatus(info.programmer, trans);
+            try protocol.readBlock(programmer, trans, descriptor, options.memory, @intCast(offset), actual.len, actual[offset .. offset + len]);
+            try checkReadStatus(programmer, trans);
             offset += len;
         }
         if (!std.mem.eql(u8, data, actual)) return Error.VerifyFailed;
     }
     if (options.protect_after) {
-        try protectOn(info.programmer, trans);
-        if (capabilities.forProgrammer(info.programmer).?.status_after_protection) try checkProgrammerStatus(info.programmer, trans);
+        try protectOn(programmer, trans);
+        if (capabilities.forProgrammer(programmer).?.status_after_protection) try checkProgrammerStatus(programmer, trans);
     }
-    try protocol.end(info.programmer, trans);
-    protocol_open = false;
-    if (t76_fpga_dirty) {
-        try t76.resetFpga(trans);
-        t76_fpga_dirty = false;
+    try transaction.finish();
+}
+
+const RomTransaction = struct {
+    programmer: model.Programmer,
+    trans: transport_mod.Transport,
+    state: enum { idle, active } = .idle,
+
+    fn begin(self: *RomTransaction, allocator: std.mem.Allocator, descriptor: t48.Device, algorithm: ?[]const u8) Error!protocol.BeginContext {
+        const ctx = try protocol.begin(allocator, self.programmer, self.trans, descriptor, algorithm);
+        self.state = .active;
+        return ctx;
     }
+
+    fn restart(self: *RomTransaction, descriptor: t48.Device) Error!void {
+        try protocol.end(self.programmer, self.trans);
+        // beginLoaded owns cleanup of its attempted BEGIN, including the
+        // loaded T76 FPGA. Resume ownership only after it succeeds.
+        self.state = .idle;
+        try protocol.beginLoaded(self.programmer, self.trans, descriptor);
+        self.state = .active;
+    }
+
+    fn finish(self: *RomTransaction) Error!void {
+        try protocol.end(self.programmer, self.trans);
+        self.state = .idle;
+        if (capabilities.forProgrammer(self.programmer).?.reset_fpga_after_operation) try finishFpgaReset(self.trans);
+    }
+
+    fn abort(self: *RomTransaction, reason: Error) void {
+        // Both errors already closed the link at the point of uncertain framing.
+        if (self.state == .idle or reason == error.T56WriteInterrupted or reason == error.T76ReplyUncertain) return;
+        var clean = true;
+        protocol.end(self.programmer, self.trans) catch {
+            clean = false;
+        };
+        if (capabilities.forProgrammer(self.programmer).?.reset_fpga_after_operation) t76.resetFpga(self.trans) catch {
+            clean = false;
+        };
+        self.state = .idle;
+        if (!clean) self.trans.close();
+    }
+};
+
+fn finishFpgaReset(trans: transport_mod.Transport) Error!void {
+    // Retrying could mistake the first reset's queued reply for the retry's.
+    t76.resetFpga(trans) catch |err| {
+        trans.close();
+        return err;
+    };
 }
 
 fn openSupportedSession(trans: transport_mod.Transport, requested: model.Programmer) Error!session.SystemInfo {
@@ -390,6 +421,14 @@ fn readChunkSize(programmer: model.Programmer, descriptor: t48.Device) usize {
         descriptor_chunk;
 }
 
+fn writeFrameSize(programmer: model.Programmer, descriptor: t48.Device, image_len: usize) usize {
+    return switch (programmer) {
+        .t48 => descriptor.write_buffer_size,
+        .t76 => protocol_bytes.packet.t76_code_frame_header_len + @min(image_len, @as(usize, descriptor.write_buffer_size)),
+        else => 0,
+    };
+}
+
 fn checkReadStatus(programmer: model.Programmer, trans: transport_mod.Transport) Error!void {
     if (!capabilities.forProgrammer(programmer).?.status_after_read_block) return;
     try checkProgrammerStatus(programmer, trans);
@@ -439,7 +478,7 @@ test "deviceList exposes catalog summaries" {
 test "checkPinContacts reports T48 device pin numbers" {
     try std.testing.expectError(Error.PinCheckUnavailable, devicePinNumber(15, 28));
 
-    var response = [_]u8{0xff} ** protocol_bytes.packet.system_info_response_len;
+    var response: [protocol_bytes.packet.system_info_response_len]u8 = @splat(0xff);
     response[4] = 1;
     response[5] = 2;
     response[6] = 7;
@@ -457,12 +496,12 @@ test "checkPinContacts reports T48 device pin numbers" {
 }
 
 test "writeROM rejects unsupported protection commands before a transaction" {
-    var response = [_]u8{0} ** 80;
+    var response: [80]u8 = @splat(0);
     response[4] = 1;
     response[6] = 7;
     var fake = transport_mod.FakeTransport.init(std.testing.allocator, &response);
     defer fake.deinit();
-    const data = [_]u8{0xff} ** 8192;
+    const data: [8192]u8 = @splat(0xff);
 
     try std.testing.expectError(Error.ProtectionUnsupported, writeROM(std.testing.allocator, fake.transport(), "M27C64A", &data, .{
         .programmer = .t48,
@@ -473,7 +512,7 @@ test "writeROM rejects unsupported protection commands before a transaction" {
 }
 
 test "readROM uses session, begin transaction, and chunked reads" {
-    var response = [_]u8{0} ** 80;
+    var response: [80]u8 = @splat(0);
     response[4] = 1;
     response[5] = 2;
     response[6] = 7;
@@ -481,7 +520,7 @@ test "readROM uses session, begin transaction, and chunked reads" {
     response[12] = 0;
     @memcpy(response[24..32], "T48CODE!");
     @memcpy(response[32..54], "SERIAL-T48-00000000000");
-    var payload = [_]u8{0xaa} ** 8192;
+    var payload: [8192]u8 = @splat(0xaa);
     var fake = transport_mod.FakeTransport.init(std.testing.allocator, &response);
     fake.payload_response = &payload;
     defer fake.deinit();
@@ -508,7 +547,7 @@ test "T56 read chunk size is capped to protocol payload window" {
 }
 
 test "T56 native reads poll status and T76 verified writes are mandatory" {
-    var response = [_]u8{0} ** protocol_bytes.packet.status_len;
+    var response: [protocol_bytes.packet.status_len]u8 = @splat(0);
     response[0] = 1;
     var fake = transport_mod.FakeTransport.init(std.testing.allocator, &response);
     defer fake.deinit();
@@ -522,7 +561,7 @@ test "T56 native reads poll status and T76 verified writes are mandatory" {
 }
 
 test "readROM reports chip ID mismatch before reading payload" {
-    var response = [_]u8{0} ** 80;
+    var response: [80]u8 = @splat(0);
     response[4] = 1;
     response[5] = 2;
     response[6] = 7;
@@ -548,7 +587,7 @@ test "unknown chip ID formats cannot satisfy the ROM ID check" {
 }
 
 test "writeROM uses T48 write status and accepts all logical verify bytes in a short packet" {
-    var response = [_]u8{0} ** 80;
+    var response: [80]u8 = @splat(0);
     response[4] = 1;
     response[5] = 2;
     response[6] = 7;
@@ -563,8 +602,8 @@ test "writeROM uses T48 write status and accepts all logical verify bytes in a s
 
     try writeROM(std.testing.allocator, fake.transport(), "AT28C64B", &write_data, .{ .programmer = .t48, .erase = false, .skip_id_check = true });
 
-    try std.testing.expect(std.mem.indexOfScalar(u8, fake.sent.items, protocol_bytes.command.write_code) != null);
-    try std.testing.expect(std.mem.indexOfScalar(u8, fake.sent.items, protocol_bytes.command.read_code) != null);
+    try std.testing.expect(std.mem.indexOfScalar(u8, fake.sent_frame_heads.items, protocol_bytes.command.write_code) != null);
+    try std.testing.expect(std.mem.indexOfScalar(u8, fake.sent_frame_heads.items, protocol_bytes.command.read_code) != null);
     try std.testing.expectEqualSlices(u8, &write_data, fake.payload_sent.items[0..write_data.len]);
     try std.testing.expect(std.mem.allEqual(u8, fake.payload_sent.items[write_data.len..], 0));
     try std.testing.expectEqual(protocol_bytes.command.end_transaction, fake.sent.items[93]);
@@ -574,7 +613,7 @@ test "writeROM uses T48 write status and accepts all logical verify bytes in a s
 }
 
 test "writeROM reports verify mismatch for T48" {
-    var response = [_]u8{0} ** 80;
+    var response: [80]u8 = @splat(0);
     response[4] = 1;
     response[5] = 2;
     response[6] = 7;
@@ -582,7 +621,7 @@ test "writeROM reports verify mismatch for T48" {
     response[12] = 0;
     @memcpy(response[24..32], "T48CODE!");
     @memcpy(response[32..54], "SERIAL-T48-00000000000");
-    var verify_payload = [_]u8{0xff} ** protocol_bytes.packet.t48_min_read_payload_len;
+    var verify_payload: [protocol_bytes.packet.t48_min_read_payload_len]u8 = @splat(0xff);
     var data = [_]u8{ 0x12, 0x34, 0x56, 0x78 };
     var fake = transport_mod.FakeTransport.init(std.testing.allocator, &response);
     fake.payload_response = &verify_payload;
@@ -592,7 +631,7 @@ test "writeROM reports verify mismatch for T48" {
 }
 
 test "writeROM rejects partial data before an erase transaction" {
-    var response = [_]u8{0} ** 80;
+    var response: [80]u8 = @splat(0);
     response[4] = 1;
     response[6] = 7;
     var fake = transport_mod.FakeTransport.init(std.testing.allocator, &response);
@@ -603,10 +642,10 @@ test "writeROM rejects partial data before an erase transaction" {
 }
 
 test "writeROM rejects electrical erase for UV EPROM before begin transaction" {
-    var response = [_]u8{0} ** 80;
+    var response: [80]u8 = @splat(0);
     response[4] = 1;
     response[6] = 7;
-    var data = [_]u8{0xff} ** 8192;
+    var data: [8192]u8 = @splat(0xff);
     var fake = transport_mod.FakeTransport.init(std.testing.allocator, &response);
     defer fake.deinit();
 
@@ -618,12 +657,12 @@ test "writeROM rejects electrical erase for UV EPROM before begin transaction" {
 }
 
 test "writeROM rejects a nonblank UV EPROM before programming" {
-    var response = [_]u8{0} ** 80;
+    var response: [80]u8 = @splat(0);
     response[4] = 1;
     response[6] = 7;
-    var target = [_]u8{0xff} ** 8192;
+    var target: [8192]u8 = @splat(0xff);
     target[0] = 0;
-    var data = [_]u8{0xaa} ** 8192;
+    var data: [8192]u8 = @splat(0xaa);
     var fake = transport_mod.FakeTransport.init(std.testing.allocator, &response);
     fake.payload_response = &target;
     defer fake.deinit();
@@ -636,17 +675,17 @@ test "writeROM rejects a nonblank UV EPROM before programming" {
             .skip_id_check = true,
         }),
     );
-    try std.testing.expect(std.mem.indexOfScalar(u8, fake.sent.items, protocol_bytes.command.read_code) != null);
-    try std.testing.expect(std.mem.indexOfScalar(u8, fake.sent.items, protocol_bytes.command.write_code) == null);
+    try std.testing.expect(std.mem.indexOfScalar(u8, fake.sent_frame_heads.items, protocol_bytes.command.read_code) != null);
+    try std.testing.expect(std.mem.indexOfScalar(u8, fake.sent_frame_heads.items, protocol_bytes.command.write_code) == null);
 }
 
 test "writeROM blank-checks an electrically erased target before programming" {
-    var response = [_]u8{0} ** 80;
+    var response: [80]u8 = @splat(0);
     response[4] = 1;
     response[6] = 7;
-    var target = [_]u8{0xff} ** 8192;
+    var target: [8192]u8 = @splat(0xff);
     target[0] = 0;
-    var data = [_]u8{0xaa} ** 8192;
+    var data: [8192]u8 = @splat(0xaa);
     var fake = transport_mod.FakeTransport.init(std.testing.allocator, &response);
     fake.payload_response = &target;
     defer fake.deinit();
@@ -658,18 +697,18 @@ test "writeROM blank-checks an electrically erased target before programming" {
             .skip_id_check = true,
         }),
     );
-    try std.testing.expect(std.mem.indexOfScalar(u8, fake.sent.items, protocol_bytes.command.erase) != null);
-    try std.testing.expect(std.mem.indexOfScalar(u8, fake.sent.items, protocol_bytes.command.read_code) != null);
-    try std.testing.expect(std.mem.indexOfScalar(u8, fake.sent.items, protocol_bytes.command.write_code) == null);
+    try std.testing.expect(std.mem.indexOfScalar(u8, fake.sent_frame_heads.items, protocol_bytes.command.erase) != null);
+    try std.testing.expect(std.mem.indexOfScalar(u8, fake.sent_frame_heads.items, protocol_bytes.command.read_code) != null);
+    try std.testing.expect(std.mem.indexOfScalar(u8, fake.sent_frame_heads.items, protocol_bytes.command.write_code) == null);
 }
 
 test "writeROM blank-checks Winbond EPROMs even for a no-erase prefix write" {
     for ([_]bool{ false, true }) |blank| {
-        var response = [_]u8{0} ** 80;
+        var response: [80]u8 = @splat(0);
         response[4] = 1;
         response[6] = 7;
-        const target = [_]u8{if (blank) 0xff else 0x00} ** 1024;
-        const data = [_]u8{0xff} ** 128;
+        const target: [1024]u8 = @splat(if (blank) 0xff else 0x00);
+        const data: [128]u8 = @splat(0xff);
         var fake = transport_mod.FakeTransport.init(std.testing.allocator, &response);
         fake.payload_response = &target;
         defer fake.deinit();
@@ -690,10 +729,10 @@ test "writeROM blank-checks Winbond EPROMs even for a no-erase prefix write" {
 }
 
 test "writeROM allocates blank-check storage before electrical erase" {
-    var response = [_]u8{0} ** 80;
+    var response: [80]u8 = @splat(0);
     response[4] = 1;
     response[6] = 7;
-    var data = [_]u8{0xaa} ** 8192;
+    var data: [8192]u8 = @splat(0xaa);
     var fake = transport_mod.FakeTransport.init(std.testing.allocator, &response);
     defer fake.deinit();
     var storage: [0]u8 = .{};
@@ -706,17 +745,17 @@ test "writeROM allocates blank-check storage before electrical erase" {
             .skip_id_check = true,
         }),
     );
-    try std.testing.expect(std.mem.indexOfScalar(u8, fake.sent.items, protocol_bytes.command.erase) == null);
-    try std.testing.expect(std.mem.indexOfScalar(u8, fake.sent.items, protocol_bytes.command.write_code) == null);
+    try std.testing.expect(std.mem.indexOfScalar(u8, fake.sent_frame_heads.items, protocol_bytes.command.erase) == null);
+    try std.testing.expect(std.mem.indexOfScalar(u8, fake.sent_frame_heads.items, protocol_bytes.command.write_code) == null);
 }
 
 test "writeROM allocates verification storage before begin transaction" {
-    var response = [_]u8{0} ** 80;
+    var response: [80]u8 = @splat(0);
     response[4] = 1;
     response[6] = 7;
     var fake = transport_mod.FakeTransport.init(std.testing.allocator, &response);
     defer fake.deinit();
-    var data = [_]u8{0xaa} ** 4;
+    var data: [4]u8 = @splat(0xaa);
     var storage: [0]u8 = .{};
     var fixed = std.heap.FixedBufferAllocator.init(&storage);
 
@@ -729,15 +768,15 @@ test "writeROM allocates verification storage before begin transaction" {
         }),
     );
     try std.testing.expectEqual(@as(usize, protocol_bytes.packet.system_info_request_len), fake.sent.items.len);
-    try std.testing.expect(std.mem.indexOfScalar(u8, fake.sent.items, protocol_bytes.command.begin_transaction) == null);
-    try std.testing.expect(std.mem.indexOfScalar(u8, fake.sent.items, protocol_bytes.command.write_code) == null);
+    try std.testing.expect(std.mem.indexOfScalar(u8, fake.sent_frame_heads.items, protocol_bytes.command.begin_transaction) == null);
+    try std.testing.expect(std.mem.indexOfScalar(u8, fake.sent_frame_heads.items, protocol_bytes.command.write_code) == null);
 }
 
 test "T48 writes reuse frame storage after erase" {
-    var response = [_]u8{0} ** 80;
+    var response: [80]u8 = @splat(0);
     response[4] = 1;
     response[6] = 7;
-    const data = [_]u8{0xff} ** 8192;
+    const data: [8192]u8 = @splat(0xff);
     var fake = transport_mod.FakeTransport.init(std.testing.allocator, &response);
     fake.payload_response = &data;
     defer fake.deinit();
@@ -750,4 +789,72 @@ test "T48 writes reuse frame storage after erase" {
     try std.testing.expectEqual(@as(usize, 64), fake.write_payload_calls);
     try std.testing.expectEqual(@as(usize, 32), fake.read_payload_calls);
     try std.testing.expectEqualSlices(u8, &data, fake.payload_sent.items);
+}
+
+test "T76 write frames reuse reserved storage through the final partial page" {
+    const descriptor = (try catalog.find("AT28C64B", .t76)).descriptor(.t76);
+    const data = try std.testing.allocator.alloc(u8, @as(usize, descriptor.write_buffer_size) + 1);
+    defer std.testing.allocator.free(data);
+    @memset(data, 0x5a);
+    const storage = try std.testing.allocator.alloc(u8, writeFrameSize(.t76, descriptor, data.len));
+    defer std.testing.allocator.free(storage);
+    var fixed = std.heap.FixedBufferAllocator.init(storage);
+    var fake = transport_mod.FakeTransport.init(std.testing.allocator, &.{});
+    defer fake.deinit();
+    try protocol.writeBlock(fixed.allocator(), .t76, fake.transport(), descriptor, .code, 0, data.len, data[0..descriptor.write_buffer_size]);
+    try protocol.writeBlock(fixed.allocator(), .t76, fake.transport(), descriptor, .code, descriptor.write_buffer_size, data.len, data[descriptor.write_buffer_size..]);
+    try std.testing.expectEqual(@as(usize, 2), fake.write_payload_calls);
+    try std.testing.expectEqual(data.len + 2 * protocol_bytes.packet.t76_code_frame_header_len, fake.payload_sent.items.len);
+}
+
+test "failed final T76 reset closes the link without retrying" {
+    const ack: [protocol_bytes.packet.status_len]u8 = @splat(0);
+    var fake = transport_mod.FakeTransport.init(std.testing.allocator, &ack);
+    defer fake.deinit();
+    var transaction = RomTransaction{ .programmer = .t76, .trans = fake.transport() };
+    const descriptor = (try catalog.find("AT28C64B", .t76)).descriptor(.t76);
+    const ctx = try transaction.begin(std.testing.allocator, descriptor, &.{0xaa});
+    defer ctx.deinit(std.testing.allocator);
+    const before = fake.sent_frame_heads.items.len;
+    fake.fail_recv_call = fake.recv_calls + 1;
+    try std.testing.expectError(error.Io, transaction.finish());
+    transaction.abort(error.Io);
+    try std.testing.expectEqualSlices(u8, &.{ protocol_bytes.command.end_transaction, protocol_bytes.command.write_bitstream }, fake.sent_frame_heads.items[before..]);
+    try std.testing.expectEqual(@as(usize, 1), fake.close_count);
+}
+
+test "lost T76 reply during restart closes once and emits no commands after quarantine" {
+    const ack: [protocol_bytes.packet.status_len]u8 = @splat(0);
+    var fake = transport_mod.FakeTransport.init(std.testing.allocator, &ack);
+    defer fake.deinit();
+    var transaction = RomTransaction{ .programmer = .t76, .trans = fake.transport() };
+    const descriptor = (try catalog.find("AT28C64B", .t76)).descriptor(.t76);
+    const ctx = try transaction.begin(std.testing.allocator, descriptor, &.{0xaa});
+    defer ctx.deinit(std.testing.allocator);
+    const before = fake.sent_frame_heads.items.len;
+    fake.fail_recv_call = fake.recv_calls + 1;
+    try std.testing.expectError(error.T76ReplyUncertain, transaction.restart(descriptor));
+    transaction.abort(error.T76ReplyUncertain);
+    const op = protocol_bytes.command;
+    try std.testing.expectEqualSlices(u8, &.{ op.end_transaction, op.begin_transaction, op.request_status, op.end_transaction, op.write_bitstream }, fake.sent_frame_heads.items[before..]);
+    try std.testing.expectEqual(@as(usize, 1), fake.close_count);
+}
+
+test "a failed T76 BEGIN cleanup resets before quarantining the transport" {
+    const op = protocol_bytes.command;
+    var response: [protocol_bytes.packet.status_len]u8 = @splat(0);
+    var fake = transport_mod.FakeTransport.init(std.testing.allocator, &response);
+    defer fake.deinit();
+    var transaction = RomTransaction{ .programmer = .t76, .trans = fake.transport() };
+    const descriptor = (try catalog.find("AT28C64B", .t76)).descriptor(.t76);
+    const ctx = try transaction.begin(std.testing.allocator, descriptor, &.{0xaa});
+    defer ctx.deinit(std.testing.allocator);
+    const before = fake.sent_frame_heads.items.len;
+    response[0] = 1; // The restarted transaction returns a programmer error.
+    fake.short_send_call = fake.send_calls + 4; // Its cleanup END is short.
+    try std.testing.expectError(error.ProgrammerStatusError, transaction.restart(descriptor));
+    transaction.abort(error.ProgrammerStatusError);
+    try std.testing.expectEqualSlices(u8, &.{ op.end_transaction, op.begin_transaction, op.request_status, op.end_transaction, op.write_bitstream }, fake.sent_frame_heads.items[before..]);
+    try std.testing.expectEqual(@as(usize, 1), fake.close_count);
+    try std.testing.expectEqual(fake.send_calls_at_close, fake.send_calls);
 }

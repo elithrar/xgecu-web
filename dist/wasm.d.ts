@@ -101,8 +101,8 @@ export declare class WasmBridge {
     private operationError;
     private operationProgress;
     private registerOperation;
+    private completeUsbTransfer;
     private drainCleanupBestEffort;
-    private drainCleanup;
 }
 export declare function programmerToAbi(programmer: ProgrammerKind): number;
 export declare function memoryToAbi(memory: MemoryKind): number;

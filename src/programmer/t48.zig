@@ -135,7 +135,7 @@ pub fn beginTransaction(trans: transport.Transport, device: Device) Error!void {
 }
 
 pub fn endTransaction(trans: transport.Transport) Error!void {
-    var msg = [_]u8{0} ** packet.short_command_len;
+    var msg: [packet.short_command_len]u8 = @splat(0);
     msg[0] = command.end_transaction;
     try trans.send(&msg);
 }
@@ -143,7 +143,7 @@ pub fn endTransaction(trans: transport.Transport) Error!void {
 pub fn readBlock(trans: transport.Transport, kind: model.MemoryKind, address: u32, out: []u8) Error!void {
     if (out.len == 0 or out.len > std.math.maxInt(u16) or !validAddressRange(address, out.len)) return transport.Error.Io;
 
-    var msg = [_]u8{0} ** packet.short_command_len;
+    var msg: [packet.short_command_len]u8 = @splat(0);
     msg[0] = readCommand(kind);
     endian.storeInt(msg[2..4], out.len, .little);
     endian.storeInt(msg[4..8], address, .little);
@@ -160,7 +160,7 @@ pub fn readBlock(trans: transport.Transport, kind: model.MemoryKind, address: u3
 pub fn writeBlock(allocator: std.mem.Allocator, trans: transport.Transport, device: Device, kind: model.MemoryKind, address: u32, data: []const u8) Error!void {
     if (data.len == 0 or data.len > device.write_buffer_size or !validAddressRange(address, data.len)) return transport.Error.Io;
 
-    var msg = [_]u8{0} ** packet.short_command_len;
+    var msg: [packet.short_command_len]u8 = @splat(0);
     msg[0] = writeCommand(kind);
     endian.storeInt(msg[2..4], data.len, .little);
     endian.storeInt(msg[4..8], address, .little);
@@ -248,13 +248,13 @@ fn readPins(trans: transport.Transport) Error!PinRead {
     var request: [packet.short_command_len]u8 = undefined;
     writeReadPinsPacket(&request);
     try trans.send(&request);
-    var response = [_]u8{0} ** packet.pin_read_response_len;
+    var response: [packet.pin_read_response_len]u8 = @splat(0);
     const received = try trans.recv(&response);
     return parsePinRead(response[0..received]);
 }
 
 pub fn readFuses(trans: transport.Transport, device: Device, kind: FuseKind, items_count: u8, out: []u8) Error!void {
-    var msg = [_]u8{0} ** packet.fuse_len;
+    var msg: [packet.fuse_len]u8 = @splat(0);
     if (out.len > msg.len - packet.short_command_len) return transport.Error.Io;
     msg[0] = readFuseCommand(kind);
     msg[1] = device.protocol_id;
@@ -267,7 +267,7 @@ pub fn readFuses(trans: transport.Transport, device: Device, kind: FuseKind, ite
 }
 
 pub fn writeFuses(trans: transport.Transport, device: Device, kind: FuseKind, items_count: u8, data: []const u8) transport.Error!void {
-    var msg = [_]u8{0} ** packet.fuse_len;
+    var msg: [packet.fuse_len]u8 = @splat(0);
     if (items_count == 0 or data.len == 0 or data.len > msg.len - packet.short_command_len) return transport.Error.Io;
     // For config fuses byte 2 is the number of words. For user and lock
     // fuses it is the number of bytes per word. Both use 1- or 2-byte words.
@@ -287,7 +287,7 @@ pub fn writeFuses(trans: transport.Transport, device: Device, kind: FuseKind, it
 }
 
 pub fn readJedecRow(trans: transport.Transport, device: Device, row: JedecRow) Error!void {
-    var msg = [_]u8{0} ** packet.jedec_read_len;
+    var msg: [packet.jedec_read_len]u8 = @splat(0);
     const byte_count = rowByteCount(row.size_bits);
     if (row.data.len < byte_count) return transport.Error.Io;
     msg[0] = command.read_jedec;
@@ -302,7 +302,7 @@ pub fn readJedecRow(trans: transport.Transport, device: Device, row: JedecRow) E
 }
 
 pub fn writeJedecRow(trans: transport.Transport, device: Device, row: JedecRow) Error!void {
-    var msg = [_]u8{0} ** packet.jedec_write_len;
+    var msg: [packet.jedec_write_len]u8 = @splat(0);
     const byte_count = rowByteCount(row.size_bits);
     if (row.data.len < byte_count) return transport.Error.Io;
     msg[0] = command.write_jedec;
@@ -315,11 +315,11 @@ pub fn writeJedecRow(trans: transport.Transport, device: Device, row: JedecRow) 
 }
 
 pub fn getChipId(trans: transport.Transport, chip_id_bytes_count: u8) Error!ChipId {
-    var request = [_]u8{0} ** packet.short_command_len;
+    var request: [packet.short_command_len]u8 = @splat(0);
     request[0] = command.read_id;
     try trans.send(&request);
 
-    var response = [_]u8{0} ** packet.chip_id_len;
+    var response: [packet.chip_id_len]u8 = @splat(0);
     const received = try trans.recv(&response);
     const id_type = response[0];
     const id_len = @min(chip_id_bytes_count, 4);
@@ -335,30 +335,30 @@ pub fn spiAutodetect(trans: transport.Transport, package_pins: u8) Error!u32 {
 }
 
 pub fn erase(trans: transport.Transport, num_fuses: u8, pld: u8) Error!void {
-    var msg = [_]u8{0} ** packet.erase_len;
+    var msg: [packet.erase_len]u8 = @splat(0);
     msg[0] = command.erase;
     msg[2] = num_fuses;
     msg[4] = pld;
     try trans.send(&msg);
-    var response = [_]u8{0} ** packet.erase_response_len;
+    var response: [packet.erase_response_len]u8 = @splat(0);
     const received = try trans.recv(&response);
     try checkResponseValidation(capabilities.validateEraseResponse(.t48, response[0..received]));
 }
 
 pub fn protectOff(trans: transport.Transport) Error!void {
-    var msg = [_]u8{0} ** packet.short_command_len;
+    var msg: [packet.short_command_len]u8 = @splat(0);
     msg[0] = command.protect_off;
     try trans.send(&msg);
 }
 
 pub fn protectOn(trans: transport.Transport) Error!void {
-    var msg = [_]u8{0} ** packet.short_command_len;
+    var msg: [packet.short_command_len]u8 = @splat(0);
     msg[0] = command.protect_on;
     try trans.send(&msg);
 }
 
 pub fn requestStatus(trans: transport.Transport) Error!Status {
-    var msg = [_]u8{0} ** packet.status_len;
+    var msg: [packet.status_len]u8 = @splat(0);
     msg[0] = command.request_status;
     try trans.send(msg[0..packet.short_command_len]);
     @memset(&msg, 0);
@@ -421,7 +421,7 @@ fn validAddressRange(address: u32, len: usize) bool {
 }
 
 test "begin transaction sends expected T48 packet fields" {
-    var status_response = [_]u8{0} ** 32;
+    var status_response: [32]u8 = @splat(0);
     var fake = transport.FakeTransport.init(std.testing.allocator, &status_response);
     defer fake.deinit();
 
@@ -454,7 +454,7 @@ test "begin transaction sends expected T48 packet fields" {
 }
 
 test "T48 transaction cleanup failure quarantines transport" {
-    var response = [_]u8{0} ** packet.status_len;
+    var response: [packet.status_len]u8 = @splat(0);
     response[0] = 1;
     var fake = transport.FakeTransport.init(std.testing.allocator, &response);
     fake.short_send_call = 3;
@@ -481,7 +481,7 @@ test "begin packet encoder preserves T48 and T56 clock layout differences" {
 }
 
 test "begin transaction rejects T48 programmer status errors" {
-    var status_response = [_]u8{0} ** 32;
+    var status_response: [32]u8 = @splat(0);
     status_response[0] = 1;
     var fake = transport.FakeTransport.init(std.testing.allocator, &status_response);
     defer fake.deinit();
@@ -491,13 +491,13 @@ test "begin transaction rejects T48 programmer status errors" {
 }
 
 test "T48 status and erase reject truncated responses" {
-    var short_status = [_]u8{0} ** 12;
+    var short_status: [12]u8 = @splat(0);
     var fake = transport.FakeTransport.init(std.testing.allocator, &short_status);
     defer fake.deinit();
 
     try std.testing.expectError(transport.Error.Io, requestStatus(fake.transport()));
 
-    var short_erase = [_]u8{0} ** (packet.t48_erase_ack_len - 1);
+    var short_erase: [packet.t48_erase_ack_len - 1]u8 = @splat(0);
     fake.response = &short_erase;
     try std.testing.expectError(transport.Error.Io, erase(fake.transport(), 0, 0));
 
@@ -506,7 +506,7 @@ test "T48 status and erase reject truncated responses" {
 }
 
 test "erase accepts T48 short-packet acknowledgement" {
-    var response = [_]u8{0} ** packet.t48_erase_ack_len;
+    var response: [packet.t48_erase_ack_len]u8 = @splat(0);
     response[0] = command.erase;
     var fake = transport.FakeTransport.init(std.testing.allocator, &response);
     defer fake.deinit();
@@ -515,15 +515,15 @@ test "erase accepts T48 short-packet acknowledgement" {
 }
 
 test "read and write block use T48 commands and payload API" {
-    var response = [_]u8{0} ** 32;
-    var payload = [_]u8{0} ** packet.t48_min_read_payload_len;
+    var response: [32]u8 = @splat(0);
+    var payload: [packet.t48_min_read_payload_len]u8 = @splat(0);
     const expected = [_]u8{ 0xde, 0xad, 0xbe, 0xef };
     @memcpy(payload[0..expected.len], &expected);
     var fake = transport.FakeTransport.init(std.testing.allocator, &response);
     fake.payload_response = &payload;
     defer fake.deinit();
 
-    var out = [_]u8{0} ** 4;
+    var out: [4]u8 = @splat(0);
     try readBlock(fake.transport(), .code, 0x1234, &out);
     try std.testing.expectEqualSlices(u8, &expected, &out);
     try std.testing.expectEqual(@as(u8, command.read_code), fake.sent.items[0]);
@@ -542,7 +542,7 @@ test "T48 padded read still requires all logical bytes" {
     var fake = transport.FakeTransport.init(std.testing.allocator, &.{});
     defer fake.deinit();
     fake.payload_response = &.{ 0x12, 0x34, 0x56 };
-    var out = [_]u8{0xff} ** 4;
+    var out: [4]u8 = @splat(0xff);
     try std.testing.expectError(transport.Error.Io, readBlock(fake.transport(), .code, 0, &out));
     try std.testing.expectEqualSlices(u8, &.{ 0xff, 0xff, 0xff, 0xff }, &out);
 }
@@ -590,7 +590,7 @@ test "T48 rejects an invalid ground pin list before changing pin drivers" {
 }
 
 test "T48 pin contact check uses pulldowns and always resets drivers" {
-    var response = [_]u8{0} ** packet.pin_read_response_len;
+    var response: [packet.pin_read_response_len]u8 = @splat(0);
     response[8] = 0x02;
     response[12] = 0x80;
     var fake = transport.FakeTransport.init(std.testing.allocator, &response);
@@ -613,7 +613,7 @@ test "T48 pin contact check uses pulldowns and always resets drivers" {
 }
 
 test "get chip ID decodes big and little endian ID formats" {
-    var response = [_]u8{0} ** 32;
+    var response: [32]u8 = @splat(0);
     response[0] = 1;
     response[2] = 0x1f;
     response[3] = 0xaa;
@@ -636,7 +636,7 @@ test "get chip ID decodes big and little endian ID formats" {
 }
 
 test "SPI autodetect sends package type and decodes 24-bit ID" {
-    var response = [_]u8{0} ** 32;
+    var response: [32]u8 = @splat(0);
     response[2] = 0xef;
     response[3] = 0x40;
     response[4] = 0x17;
@@ -650,7 +650,7 @@ test "SPI autodetect sends package type and decodes 24-bit ID" {
 }
 
 test "erase sends T48 erase packet and consumes response" {
-    var response = [_]u8{0} ** 64;
+    var response: [64]u8 = @splat(0);
     var fake = transport.FakeTransport.init(std.testing.allocator, &response);
     defer fake.deinit();
 
@@ -662,7 +662,7 @@ test "erase sends T48 erase packet and consumes response" {
 }
 
 test "erase rejects T48 status and overcurrent responses" {
-    var response = [_]u8{0} ** 64;
+    var response: [64]u8 = @splat(0);
     response[0] = 1;
     var fake = transport.FakeTransport.init(std.testing.allocator, &response);
     defer fake.deinit();
@@ -675,7 +675,7 @@ test "erase rejects T48 status and overcurrent responses" {
 }
 
 test "protect commands send expected T48 opcodes" {
-    var response = [_]u8{0} ** 1;
+    var response: [1]u8 = @splat(0);
     var fake = transport.FakeTransport.init(std.testing.allocator, &response);
     defer fake.deinit();
 
@@ -687,13 +687,13 @@ test "protect commands send expected T48 opcodes" {
 }
 
 test "read fuses sends T48 fuse request and extracts response payload" {
-    var response = [_]u8{0} ** 64;
+    var response: [64]u8 = @splat(0);
     response[8] = 0xaa;
     response[9] = 0x55;
     var fake = transport.FakeTransport.init(std.testing.allocator, &response);
     defer fake.deinit();
 
-    var out = [_]u8{0} ** 2;
+    var out: [2]u8 = @splat(0);
     try readFuses(fake.transport(), .{
         .protocol_id = 0x22,
         .variant = 0,
@@ -719,11 +719,11 @@ test "read fuses sends T48 fuse request and extracts response payload" {
 }
 
 test "read fuses rejects oversized output before sending" {
-    var response = [_]u8{0} ** 1;
+    var response: [1]u8 = @splat(0);
     var fake = transport.FakeTransport.init(std.testing.allocator, &response);
     defer fake.deinit();
 
-    var out = [_]u8{0} ** packet.fuse_len;
+    var out: [packet.fuse_len]u8 = @splat(0);
     try std.testing.expectError(transport.Error.Io, readFuses(fake.transport(), testDevice(), .config, 3, &out));
     try std.testing.expectEqual(@as(usize, 0), fake.sent.items.len);
 }
@@ -782,7 +782,7 @@ test "fuse writes use the target word size when validating the payload" {
 }
 
 test "write fuses sends T48 fuse packet with firmware offset" {
-    var response = [_]u8{0} ** 1;
+    var response: [1]u8 = @splat(0);
     var fake = transport.FakeTransport.init(std.testing.allocator, &response);
     defer fake.deinit();
 
@@ -812,7 +812,7 @@ test "write fuses sends T48 fuse packet with firmware offset" {
 }
 
 test "read and write JEDEC rows use expected T48 packet layout" {
-    var response = [_]u8{0} ** 32;
+    var response: [32]u8 = @splat(0);
     response[0] = 0xa0;
     response[1] = 0x50;
     var fake = transport.FakeTransport.init(std.testing.allocator, &response);
@@ -834,7 +834,7 @@ test "read and write JEDEC rows use expected T48 packet layout" {
         .flags_raw = 0,
     };
 
-    var row_data = [_]u8{0} ** 4;
+    var row_data: [4]u8 = @splat(0);
     try readJedecRow(fake.transport(), device, .{ .data = &row_data, .size_bits = 10, .row = 7, .flags = 2 });
     try std.testing.expectEqual(@as(u8, command.read_jedec), fake.sent.items[0]);
     try std.testing.expectEqual(@as(u8, 0x33), fake.sent.items[1]);
@@ -854,7 +854,7 @@ test "read and write JEDEC rows use expected T48 packet layout" {
 }
 
 test "request status decodes error address counters and overcurrent" {
-    var response = [_]u8{0} ** 32;
+    var response: [32]u8 = @splat(0);
     response[0] = 7;
     response[2] = 0x34;
     response[3] = 0x12;
@@ -878,14 +878,14 @@ test "request status decodes error address counters and overcurrent" {
 }
 
 test "logic vector test packs states and unpacks pin results" {
-    var response = [_]u8{0xff} ** 32;
+    var response: [32]u8 = @splat(0xff);
     response[1] = 0;
     response[8] = 0x10;
     response[9] = 0x32;
     var fake = transport.FakeTransport.init(std.testing.allocator, &response);
     defer fake.deinit();
     const states = [_]logic.State{ .zero, .high, .ground, .vcc };
-    var out = [_]u8{0} ** 4;
+    var out: [4]u8 = @splat(0);
 
     try testLogicVector(fake.transport(), 0, true, 4, 7, &states, &out);
 
@@ -947,7 +947,7 @@ fn testDevice() Device {
 test "T48 empty read is rejected before sending a command" {
     var fake = transport.FakeTransport.init(std.testing.allocator, &.{});
     defer fake.deinit();
-    const frame = [_]u8{0} ** packet.t48_min_read_payload_len;
+    const frame: [packet.t48_min_read_payload_len]u8 = @splat(0);
     fake.payload_response = &frame;
 
     try std.testing.expectError(transport.Error.Io, readBlock(fake.transport(), .code, 0, &.{}));
@@ -957,7 +957,7 @@ test "T48 empty read is rejected before sending a command" {
 test "logic vector rejects unsupported voltage indices before sending a command" {
     const states = [_]logic.State{ .zero, .high, .ground, .vcc };
     var out: [states.len]u8 = undefined;
-    var fake = transport.FakeTransport.init(std.testing.allocator, &([_]u8{0} ** packet.logic_vector_len));
+    var fake = transport.FakeTransport.init(std.testing.allocator, &@as([packet.logic_vector_len]u8, @splat(0)));
     defer fake.deinit();
 
     for ([_]u8{ 4, 0x80 }) |index| {
@@ -969,9 +969,9 @@ test "logic vector rejects unsupported voltage indices before sending a command"
 }
 
 test "logic vector preflight rejects incompatible T48 package sizes" {
-    const states = [_]logic.State{.x} ** 48;
+    const states: [48]logic.State = @splat(.x);
     var out: [states.len]u8 = undefined;
-    var fake = transport.FakeTransport.init(std.testing.allocator, &([_]u8{0} ** packet.logic_vector_len));
+    var fake = transport.FakeTransport.init(std.testing.allocator, &@as([packet.logic_vector_len]u8, @splat(0)));
     defer fake.deinit();
 
     for ([_]u16{ 42, 48, 39, 1, 0 }) |pins| {

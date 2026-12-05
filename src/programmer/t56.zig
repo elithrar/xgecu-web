@@ -27,7 +27,7 @@ pub const JedecRow = t48.JedecRow;
 
 pub fn uploadBitstream(trans: transport.Transport, bitstream: []const u8) Error!void {
     if (bitstream.len == 0 or bitstream.len > std.math.maxInt(u32)) return transport.Error.Io;
-    var msg = [_]u8{0} ** packet.bitstream_header_len;
+    var msg: [packet.bitstream_header_len]u8 = @splat(0);
     msg[0] = command.write_bitstream;
     endian.storeInt(msg[4..8], bitstream.len, .little);
     // Header and raw data share EP1. After an ambiguous send, another
@@ -54,7 +54,7 @@ pub fn beginLoadedTransaction(trans: transport.Transport, device: Device) Error!
 }
 
 pub fn endTransaction(trans: transport.Transport) Error!void {
-    var msg = [_]u8{0} ** packet.short_command_len;
+    var msg: [packet.short_command_len]u8 = @splat(0);
     msg[0] = command.end_transaction;
     try trans.send(&msg);
 }
@@ -62,14 +62,14 @@ pub fn endTransaction(trans: transport.Transport) Error!void {
 pub fn readBlock(trans: transport.Transport, kind: model.MemoryKind, address: u32, out: []u8) Error!void {
     if (out.len == 0 or out.len > packet.t56_read_payload_max or !validAddressRange(address, out.len)) return transport.Error.Io;
 
-    var msg = [_]u8{0} ** packet.begin_len;
+    var msg: [packet.begin_len]u8 = @splat(0);
     msg[0] = readCommand(kind);
     endian.storeInt(msg[2..4], out.len, .little);
     endian.storeInt(msg[4..8], address, .little);
     try trans.send(msg[0..packet.short_command_len]);
 
     // Upstream asks for a slightly larger USB buffer to tolerate a T56 firmware off-by-one bug.
-    var response = [_]u8{0} ** (packet.t56_read_payload_max + packet.t56_read_status_slop);
+    var response: [packet.t56_read_payload_max + packet.t56_read_status_slop]u8 = @splat(0);
     const received = try trans.recv(response[0 .. out.len + packet.t56_read_status_slop]);
     if (received < out.len) return transport.Error.Io;
     @memcpy(out, response[0..out.len]);
@@ -78,7 +78,7 @@ pub fn readBlock(trans: transport.Transport, kind: model.MemoryKind, address: u3
 pub fn writeBlock(trans: transport.Transport, device: Device, kind: model.MemoryKind, address: u32, data: []const u8) Error!void {
     if (data.len == 0 or device.write_buffer_size > packet.t56_padded_write_payload_max or data.len > device.write_buffer_size or !validAddressRange(address, data.len)) return transport.Error.Io;
 
-    var msg = [_]u8{0} ** packet.short_command_len;
+    var msg: [packet.short_command_len]u8 = @splat(0);
     msg[0] = writeCommand(kind);
     endian.storeInt(msg[2..4], data.len, .little);
     endian.storeInt(msg[4..8], address, .little);
@@ -87,13 +87,13 @@ pub fn writeBlock(trans: transport.Transport, device: Device, kind: model.Memory
     errdefer trans.close();
     trans.send(&msg) catch return Error.T56WriteInterrupted;
 
-    var buffer = [_]u8{0} ** packet.t56_padded_write_payload_max;
+    var buffer: [packet.t56_padded_write_payload_max]u8 = @splat(0);
     @memcpy(buffer[0..data.len], data);
     trans.send(buffer[0..device.write_buffer_size]) catch return Error.T56WriteInterrupted;
 }
 
 pub fn readFuses(trans: transport.Transport, device: Device, kind: FuseKind, items_count: u8, out: []u8) Error!void {
-    var msg = [_]u8{0} ** packet.fuse_len;
+    var msg: [packet.fuse_len]u8 = @splat(0);
     if (out.len > msg.len - packet.short_command_len) return transport.Error.Io;
     msg[0] = readFuseCommand(kind);
     msg[1] = device.protocol_id;
@@ -110,11 +110,11 @@ pub fn writeFuses(trans: transport.Transport, device: Device, kind: FuseKind, it
 }
 
 pub fn getChipId(trans: transport.Transport, chip_id_bytes_count: u8) Error!ChipId {
-    var request = [_]u8{0} ** packet.short_command_len;
+    var request: [packet.short_command_len]u8 = @splat(0);
     request[0] = command.read_id;
     try trans.send(&request);
 
-    var response = [_]u8{0} ** packet.chip_id_len;
+    var response: [packet.chip_id_len]u8 = @splat(0);
     const received = try trans.recv(&response);
     const id_type = response[0];
     const id_length = @min(chip_id_bytes_count, 4);
@@ -153,30 +153,30 @@ pub fn spiAutodetectWithAlgorithm(trans: transport.Transport, package_pins: u8, 
 }
 
 pub fn erase(trans: transport.Transport, num_fuses: u8, pld: u8) Error!void {
-    var msg = [_]u8{0} ** packet.erase_len;
+    var msg: [packet.erase_len]u8 = @splat(0);
     msg[0] = command.erase;
     msg[2] = num_fuses;
     msg[4] = pld;
     try trans.send(&msg);
-    var response = [_]u8{0} ** packet.erase_response_len;
+    var response: [packet.erase_response_len]u8 = @splat(0);
     const received = try trans.recv(&response);
     try checkResponseValidation(capabilities.validateEraseResponse(.t56, response[0..received]));
 }
 
 pub fn protectOff(trans: transport.Transport) Error!void {
-    var msg = [_]u8{0} ** packet.short_command_len;
+    var msg: [packet.short_command_len]u8 = @splat(0);
     msg[0] = command.protect_off;
     try trans.send(&msg);
 }
 
 pub fn protectOn(trans: transport.Transport) Error!void {
-    var msg = [_]u8{0} ** packet.short_command_len;
+    var msg: [packet.short_command_len]u8 = @splat(0);
     msg[0] = command.protect_on;
     try trans.send(&msg);
 }
 
 pub fn readJedecRow(trans: transport.Transport, device: Device, row: JedecRow) Error!void {
-    var msg = [_]u8{0} ** packet.jedec_read_len;
+    var msg: [packet.jedec_read_len]u8 = @splat(0);
     const byte_count = rowByteCount(row.size_bits);
     if (row.data.len < byte_count) return transport.Error.Io;
     msg[0] = command.read_jedec;
@@ -191,7 +191,7 @@ pub fn readJedecRow(trans: transport.Transport, device: Device, row: JedecRow) E
 }
 
 pub fn writeJedecRow(trans: transport.Transport, device: Device, row: JedecRow) Error!void {
-    var msg = [_]u8{0} ** packet.jedec_write_len;
+    var msg: [packet.jedec_write_len]u8 = @splat(0);
     const byte_count = rowByteCount(row.size_bits);
     if (row.data.len < byte_count) return transport.Error.Io;
     msg[0] = command.write_jedec;
@@ -204,11 +204,11 @@ pub fn writeJedecRow(trans: transport.Transport, device: Device, row: JedecRow) 
 }
 
 pub fn requestStatus(trans: transport.Transport) Error!Status {
-    var request = [_]u8{0} ** packet.short_command_len;
+    var request: [packet.short_command_len]u8 = @splat(0);
     request[0] = command.request_status;
     try trans.send(&request);
 
-    var response = [_]u8{0} ** packet.status_len;
+    var response: [packet.status_len]u8 = @splat(0);
     const received = try trans.recv(&response);
     return capabilities.parseStatus(response[0..received]) orelse transport.Error.Io;
 }
@@ -286,7 +286,7 @@ test "upload T56 bitstream packet" {
 }
 
 test "begin T56 transaction uploads bitstream before begin packet" {
-    var response = [_]u8{0} ** 32;
+    var response: [32]u8 = @splat(0);
     response[12] = 0;
     var fake = transport.FakeTransport.init(std.testing.allocator, &response);
     defer fake.deinit();
@@ -330,7 +330,7 @@ test "begin T56 transaction uploads bitstream before begin packet" {
 }
 
 test "failed T56 begin status ends the opened transaction" {
-    var response = [_]u8{0} ** packet.status_len;
+    var response: [packet.status_len]u8 = @splat(0);
     response[0] = 1;
     var fake = transport.FakeTransport.init(std.testing.allocator, &response);
     defer fake.deinit();
@@ -359,7 +359,7 @@ test "read and write T56 memory blocks" {
     var fake = transport.FakeTransport.init(std.testing.allocator, &.{ 1, 2, 3, 4 });
     defer fake.deinit();
 
-    var out = [_]u8{0} ** 4;
+    var out: [4]u8 = @splat(0);
     try readBlock(fake.transport(), .code, 0x1234, &out);
     try std.testing.expectEqualSlices(u8, &.{ 1, 2, 3, 4 }, &out);
     try std.testing.expectEqualSlices(u8, &.{ 0x0d, 0, 4, 0, 0x34, 0x12, 0, 0 }, fake.sent.items[0..8]);
@@ -389,7 +389,7 @@ test "T56 read accepts missing trailer but rejects a short payload" {
     var complete_payload = [_]u8{ 1, 2, 3, 4 };
     var fake = transport.FakeTransport.init(std.testing.allocator, &complete_payload);
     defer fake.deinit();
-    var out = [_]u8{0} ** 4;
+    var out: [4]u8 = @splat(0);
 
     try readBlock(fake.transport(), .code, 0, &out);
     try std.testing.expectEqualSlices(u8, &complete_payload, &out);
@@ -399,11 +399,11 @@ test "T56 read accepts missing trailer but rejects a short payload" {
 }
 
 test "T56 memory blocks reject oversized buffers before sending" {
-    var response = [_]u8{0} ** 1;
+    var response: [1]u8 = @splat(0);
     var fake = transport.FakeTransport.init(std.testing.allocator, &response);
     defer fake.deinit();
 
-    var out = [_]u8{0} ** (packet.t56_read_payload_max + 1);
+    var out: [packet.t56_read_payload_max + 1]u8 = @splat(0);
     try std.testing.expectError(transport.Error.Io, readBlock(fake.transport(), .code, 0, &out));
 
     var device = Device{
@@ -432,7 +432,7 @@ test "T56 memory blocks reject oversized buffers before sending" {
 }
 
 test "T56 transaction cleanup failure quarantines transport" {
-    var response = [_]u8{0} ** packet.status_len;
+    var response: [packet.status_len]u8 = @splat(0);
     response[0] = 1;
     var fake = transport.FakeTransport.init(std.testing.allocator, &response);
     fake.short_send_call = 3;
@@ -485,7 +485,7 @@ test "T56 blocks reject address ranges that cross 32-bit memory" {
 }
 
 test "read and write T56 fuses and chip ID" {
-    var response = [_]u8{0} ** 64;
+    var response: [64]u8 = @splat(0);
     response[8] = 0xaa;
     response[9] = 0xbb;
     var fake = transport.FakeTransport.init(std.testing.allocator, &response);
@@ -507,7 +507,7 @@ test "read and write T56 fuses and chip ID" {
         .write_buffer_size = 0,
         .flags_raw = 0,
     };
-    var fuses = [_]u8{0} ** 2;
+    var fuses: [2]u8 = @splat(0);
     try readFuses(fake.transport(), device, .config, 2, &fuses);
     try std.testing.expectEqualSlices(u8, &.{ 0xaa, 0xbb }, &fuses);
     try std.testing.expectEqualSlices(u8, &.{ 0x08, 0x21, 2, 0, 0, 0x10, 0, 0 }, fake.sent.items[0..8]);
@@ -527,7 +527,7 @@ test "read and write T56 fuses and chip ID" {
 }
 
 test "erase and protect commands send expected T56 opcodes" {
-    var response = [_]u8{0} ** 64;
+    var response: [64]u8 = @splat(0);
     var fake = transport.FakeTransport.init(std.testing.allocator, &response);
     defer fake.deinit();
 
@@ -544,7 +544,7 @@ test "erase and protect commands send expected T56 opcodes" {
 }
 
 test "read and write T56 JEDEC rows" {
-    var response = [_]u8{0} ** 32;
+    var response: [32]u8 = @splat(0);
     response[0] = 0x12;
     response[1] = 0x34;
     var fake = transport.FakeTransport.init(std.testing.allocator, &response);
@@ -567,7 +567,7 @@ test "read and write T56 JEDEC rows" {
         .flags_raw = 0,
     };
 
-    var read_data = [_]u8{0} ** 2;
+    var read_data: [2]u8 = @splat(0);
     try readJedecRow(fake.transport(), device, .{ .data = &read_data, .size_bits = 16, .row = 7, .flags = 3 });
     try std.testing.expectEqualSlices(u8, &.{ 0x12, 0x34 }, &read_data);
     try std.testing.expectEqualSlices(u8, &.{ 0x1d, 0x2a, 16, 0, 7, 3, 0, 0 }, fake.sent.items[0..8]);
@@ -594,7 +594,7 @@ test "SPI autodetect rejects an incorrect FPGA payload before USB" {
     var fake = transport.FakeTransport.init(std.testing.allocator, &.{});
     defer fake.deinit();
 
-    const wrong_bytes = [_]u8{0} ** 50176;
+    const wrong_bytes: [50176]u8 = @splat(0);
     try std.testing.expectError(error.InvalidAlgorithm, spiAutodetectWithAlgorithm(fake.transport(), 8, &wrong_bytes));
     try std.testing.expectError(error.InvalidAlgorithm, spiAutodetectWithAlgorithm(fake.transport(), 16, &wrong_bytes));
     try std.testing.expectError(transport.Error.Io, spiAutodetectWithAlgorithm(fake.transport(), 14, &wrong_bytes));
@@ -602,9 +602,9 @@ test "SPI autodetect rejects an incorrect FPGA payload before USB" {
 }
 
 test "logic vector preflight keeps the T56 48-pin layout" {
-    const states = [_]logic.State{.x} ** 48;
+    const states: [48]logic.State = @splat(.x);
     var out: [states.len]u8 = undefined;
-    var fake = transport.FakeTransport.init(std.testing.allocator, &([_]u8{0} ** packet.logic_vector_len));
+    var fake = transport.FakeTransport.init(std.testing.allocator, &@as([packet.logic_vector_len]u8, @splat(0)));
     defer fake.deinit();
     try testLogicVector(fake.transport(), 3, false, 48, 0, &states, &out);
     try std.testing.expectEqualSlices(u8, &.{ command.logic_ic_test_vector, 3, 48, 0 }, fake.sent.items[0..4]);

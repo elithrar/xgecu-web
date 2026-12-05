@@ -9,9 +9,10 @@ import { expect, it } from "vitest";
 it("rejects a string pin masking the numeric ground driver before generating a T48 map", () => {
   const root = mkdtempSync(join(tmpdir(), "xgecu-catalog-"));
   try {
-    for (const dir of ["tools", "data", "src/catalog"]) mkdirSync(join(root, dir), { recursive: true });
+    for (const dir of ["tools", "data", "docs", "src/catalog"]) mkdirSync(join(root, dir), { recursive: true });
     const generator = join(root, "tools/generate-catalog.mjs");
     copyFileSync(new URL("../../tools/generate-catalog.mjs", import.meta.url), generator);
+    copyFileSync(new URL("../../docs/catalog.schema.json", import.meta.url), join(root, "docs/catalog.schema.json"));
     const catalog = JSON.parse(readFileSync(new URL("../../data/catalog.json", import.meta.url), "utf8"));
     const fixture = catalog.devices.find((device: { canonicalName: string }) => device.canonicalName === "AT28C64B@DIP28");
     fixture.pinCheck.gndPins = [14];

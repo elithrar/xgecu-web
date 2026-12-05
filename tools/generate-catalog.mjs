@@ -12,6 +12,7 @@ const checkOnly = args.has("--check");
 const sourcePath = resolve(repoRoot, "data/catalog.json");
 const outputPath = resolve(repoRoot, "src/catalog/generated.zig");
 
+const schema = JSON.parse(readFileSync(resolve(repoRoot, "docs/catalog.schema.json"), "utf8"));
 const input = JSON.parse(readFileSync(sourcePath, "utf8"));
 const generated = generate(input);
 
@@ -29,6 +30,7 @@ function generate(catalog) {
   if (!catalog || !Array.isArray(catalog.devices)) {
     throw new Error("catalog must contain a devices array");
   }
+  rejectUnknownFields(catalog, schema.properties, "catalog");
   validateProvenance(catalog.provenance);
 
   const out = [];
@@ -90,7 +92,7 @@ function generate(catalog) {
     field(out, "flags_raw", zigNumber(device.flagsRaw));
     field(out, "can_erase", String(device.canErase));
     if (device.requiresBlankBeforeWrite != null) field(out, "requires_blank_before_write", String(device.requiresBlankBeforeWrite));
-    if (device.canAdjustClock != null) field(out, "can_adjust_clock", String(Boolean(device.canAdjustClock)));
+    if (device.canAdjustClock !== undefined) field(out, "can_adjust_clock", String(device.canAdjustClock));
     if (device.chipId != null) field(out, "chip_id", zigNumber(device.chipId));
     if (device.chipIdBytesCount != null) field(out, "chip_id_bytes_count", zigNumber(device.chipIdBytesCount));
     if (device.blankValue != null) field(out, "blank_value", zigNumber(device.blankValue));
@@ -105,6 +107,7 @@ function generate(catalog) {
 
 function validateDevice(device, index) {
   const label = `devices[${index}]`;
+  rejectUnknownFields(device, schema.properties.devices.items.properties, label);
   requiredString(device, "canonicalName", label);
   requiredString(device, "selectionRationale", label);
   if (/[\r\n]/u.test(device.selectionRationale) || device.selectionRationale.length > 240) {
@@ -114,8 +117,10 @@ function validateDevice(device, index) {
   requiredArray(device, "programmers", label);
   requiredString(device, "chipType", label);
   if (typeof device.canErase !== "boolean") throw new Error(`${label}.canErase must be a boolean`);
-  if (device.requiresBlankBeforeWrite != null && typeof device.requiresBlankBeforeWrite !== "boolean") {
-    throw new Error(`${label}.requiresBlankBeforeWrite must be a boolean`);
+  for (const flag of ["requiresBlankBeforeWrite", "canAdjustClock"]) {
+    if (device[flag] !== undefined && typeof device[flag] !== "boolean") {
+      throw new Error(`${label}.${flag} must be a boolean`);
+    }
   }
   for (const [aliasIndex, alias] of device.aliases.entries()) {
     if (typeof alias !== "string" || alias.length === 0) throw new Error(`${label}.aliases[${aliasIndex}] must be a non-empty string`);
@@ -187,6 +192,7 @@ function validateAlgorithmSelection(device, label) {
 
 function validateAlgorithm(algorithm, label) {
   if (!algorithm || typeof algorithm !== "object") throw new Error(`${label} must be an object`);
+  rejectUnknownFields(algorithm, schema.$defs.algorithm.properties, label);
   requiredString(algorithm, "name", label);
   if (!/^[A-Z0-9_]+$/u.test(algorithm.name)) throw new Error(`${label}.name contains unsupported characters`);
   numberInRange(algorithm.size, `${label}.size`, 0xffff_ffff, 1);
@@ -196,6 +202,7 @@ function validateAlgorithm(algorithm, label) {
 
 function validatePinCheck(pinCheck, device, label) {
   if (typeof pinCheck !== "object" || pinCheck === null) throw new Error(`${label}.pinCheck must be an object`);
+  rejectUnknownFields(pinCheck, schema.$defs.pinCheck.properties, `${label}.pinCheck`);
   if (!device.programmers.includes("t48")) throw new Error(`${label}.pinCheck requires T48 support`);
   const packagePins = (parseNumber(device.packageDetailsRaw, `${label}.packageDetailsRaw`) >>> 24) & 0x3f;
   if (packagePins === 0 || packagePins > 40 || packagePins % 2 !== 0) {
@@ -218,6 +225,7 @@ function validatePinCheck(pinCheck, device, label) {
 
 function validateProvenance(provenance) {
   if (!provenance || typeof provenance !== "object") throw new Error("catalog must contain provenance");
+  rejectUnknownFields(provenance, schema.properties.provenance.properties, "provenance");
   for (const key of ["project", "repository", "revision", "file", "database", "vendorVersion"]) {
     requiredString(provenance, key, "provenance");
   }
@@ -226,6 +234,13 @@ function validateProvenance(provenance) {
 function numberInRange(value, label, maximum, minimum = 0) {
   const parsed = parseNumber(value, label);
   if (parsed < minimum || parsed > maximum) throw new Error(`${label} must be in the range ${minimum}-${maximum}`);
+}
+
+function rejectUnknownFields(object, properties, label) {
+  if (object === null || typeof object !== "object" || Array.isArray(object)) throw new Error(`${label} must be an object`);
+  for (const key of Object.keys(object)) {
+    if (!Object.hasOwn(properties, key)) throw new Error(`${label}.${key} is not a recognized catalog field`);
+  }
 }
 
 function requiredString(object, key, label) {

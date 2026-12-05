@@ -10,6 +10,7 @@ export declare class WebUSBUnavailableError extends XgecuWebUSBError {
 export declare class WebUSBTransferError extends XgecuWebUSBError {
     constructor(message: string, cause?: unknown);
 }
+export declare function assertUsbResponseLength(endpoint: number, requested: number, received: number): void;
 export declare function xgecuErrorFromUnknown(cause: unknown, fallback?: string): XgecuWebUSBError;
 export declare function xgecuErrorCodeFromAbi(code: number): XgecuErrorCode;
 //# sourceMappingURL=errors.d.ts.map

@@ -15,7 +15,7 @@ pub fn packageType(pins: u8) transport.Error!PackageType {
 }
 
 pub fn probe(trans: transport.Transport, package: PackageType, comptime response_len: usize) transport.Error!u32 {
-    var request = [_]u8{0} ** protocol.packet.autodetect_command_len;
+    var request: [protocol.packet.autodetect_command_len]u8 = @splat(0);
     request[0] = protocol.command.autodetect;
     request[8] = @intFromEnum(package);
     try trans.send(&request);

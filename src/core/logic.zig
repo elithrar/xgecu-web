@@ -90,10 +90,10 @@ test "parse logic vector states" {
 
 test "pack and unpack two pins per byte" {
     const states = [_]State{ .zero, .high, .ground, .vcc, .one };
-    var encoded = [_]u8{0} ** 3;
+    var encoded: [3]u8 = @splat(0);
     try packNibbles(&encoded, &states);
     try std.testing.expectEqualSlices(u8, &.{ 0x30, 0x87, 0xf1 }, &encoded);
-    var unpacked = [_]u8{0} ** states.len;
+    var unpacked: [states.len]u8 = @splat(0);
     try unpackNibbles(&unpacked, &encoded, states.len);
     try std.testing.expectEqualSlices(u8, &.{ 0, 3, 7, 8, 1 }, &unpacked);
 }
