@@ -10,7 +10,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "@cloudflare/kumo": "^2.7.0",
+    "@cloudflare/kumo": "^2.20.0",
     "@phosphor-icons/react": "^2.1.10",
     "@types/react": "latest",
     "@types/react-dom": "latest",

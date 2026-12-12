@@ -1,4 +1,4 @@
-//#region js/src/errors.ts
+// js/src/errors.ts
 var e = class extends Error {
 	code;
 	cause;
@@ -46,8 +46,7 @@ function a(e) {
 		default: return "Unknown";
 	}
 }
-//#endregion
-//#region js/src/algorithm-xml.ts
+// js/src/algorithm-xml.ts
 var o = 8, s = 512;
 function c(t) {
 	if (typeof t != "string" || t.length === 0) throw new e("algorithm.xml must be a non-empty string.", "InvalidAlgorithm");
@@ -118,10 +117,10 @@ async function te(t, n) {
 }
 function ne(t) {
 	if (t.byteLength < o) throw new e("The algorithm payload header is truncated.", "InvalidAlgorithm");
-	let n = se(t, 4), r = 4294967295;
+	let n = se(t, 4), r = 0xffffffff;
 	for (let e = o; e < t.byteLength; e += 1) {
 		r = (r ^ t[e]) >>> 0;
-		for (let e = 0; e < 8; e += 1) r = (r >>> 1 ^ (r & 1 ? 3988292384 : 0)) >>> 0;
+		for (let e = 0; e < 8; e += 1) r = (r >>> 1 ^ (r & 1 ? 0xedb88320 : 0)) >>> 0;
 	}
 	if (r !== n) throw new e("The algorithm payload CRC is invalid.", "InvalidAlgorithm");
 }
@@ -166,8 +165,7 @@ function ce(e) {
 	let t = new Uint8Array(e.byteLength);
 	return t.set(e), t.buffer;
 }
-//#endregion
-//#region js/src/cancellation.ts
+// js/src/cancellation.ts
 async function le(e, t) {
 	if (!t) return e;
 	let n, r = new Promise((e) => {
@@ -180,9 +178,8 @@ async function le(e, t) {
 		t.removeEventListener("abort", n);
 	}
 }
-//#endregion
-//#region js/src/wasm.ts
-var p = new TextEncoder(), m = new TextDecoder(), h = 1, ue = 5, de = 80, fe = 100, pe = 4294967295, me = 1, he = class t {
+// js/src/wasm.ts
+var p = new TextEncoder(), m = new TextDecoder(), h = 1, ue = 5, de = 80, fe = 100, pe = 0xffffffff, me = 1, he = class t {
 	exports;
 	operations = /* @__PURE__ */ new Map();
 	constructor(e) {
@@ -435,8 +432,7 @@ function ve(e) {
 		default: return "connecting";
 	}
 }
-//#endregion
-//#region node_modules/.pnpm/better-result@3.0.1/node_modules/better-result/dist/index.mjs
+// node_modules/.pnpm/better-result@3.0.1/node_modules/better-result/dist/index.mjs
 function v(e, t) {
 	return e === 2 ? ((...e) => e.length >= 2 ? t(e[0], e[1]) : (n) => t(n, e[0])) : e === 3 ? ((...e) => e.length >= 3 ? t(e[0], e[1], e[2]) : (n) => t(n, e[0], e[1])) : e === 4 ? ((...e) => e.length >= 4 ? t(e[0], e[1], e[2], e[3]) : (n) => t(n, e[0], e[1], e[2])) : ((...n) => n.length >= e ? t(...n) : (e) => t(e, ...n));
 }
@@ -928,21 +924,20 @@ var O = (e) => typeof e == "object" && !!e && "then" in e && typeof e.then == "f
 	}
 	async close() {
 		if (!this.isClosed) {
-			if (z(this.state), this.state.references > 1) {
-				--this.state.references, this.closed = !0;
-				return;
-			}
-			this.state.activity = "closing";
-			try {
+			if (z(this.state), this.state.references > 1) --this.state.references, this.closed = !0;
+			else {
+				this.state.activity = "closing";
 				try {
-					this.device.opened && this.state.claimed && await this.device.releaseInterface?.(M);
-				} catch (t) {
-					if (this.device.opened && !this.state.openedByLibrary && !this.state.poisoned) throw new e("Failed to release USB interface 0.", "WebUSBLifecycleFailed", t);
+					try {
+						this.device.opened && this.state.claimed && await this.device.releaseInterface?.(M);
+					} catch (t) {
+						if (this.device.opened && !this.state.openedByLibrary && !this.state.poisoned) throw new e("Failed to release USB interface 0.", "WebUSBLifecycleFailed", t);
+					}
+					if (this.state.claimed = !1, this.device.opened && (this.state.openedByLibrary || this.state.poisoned) && await this.device.close(), this.state.poisoned && this.device.opened) throw new e("Failed to close the USB session after hardware cleanup failed. Disconnect USB power, then reload this page before reconnecting.", "WebUSBLifecycleFailed");
+					this.state.openedByLibrary = !1, this.state.references = 0, this.state.session = "new", this.state.detectedProgrammer = void 0, this.closed = !0;
+				} finally {
+					this.state.activity = "idle";
 				}
-				if (this.state.claimed = !1, this.device.opened && (this.state.openedByLibrary || this.state.poisoned) && await this.device.close(), this.state.poisoned && this.device.opened) throw new e("Failed to close the USB session after hardware cleanup failed. Disconnect USB power, then reload this page before reconnecting.", "WebUSBLifecycleFailed");
-				this.state.openedByLibrary = !1, this.state.references = 0, this.state.session = "new", this.state.detectedProgrammer = void 0, this.closed = !0;
-			} finally {
-				this.state.activity = "idle";
 			}
 		}
 	}
@@ -1357,7 +1352,7 @@ function Dt(e) {
 	]), kt(e.eraseNumFuses, "eraseNumFuses"), kt(e.erasePld, "erasePld");
 }
 function J(e, t, n) {
-	e !== void 0 && (typeof e != "string" || !t.includes(e)) && Y(`${n} is invalid`);
+	e === void 0 || typeof e == "string" && t.includes(e) || Y(`${n} is invalid`);
 }
 function Ot(e, t) {
 	let n = e;
@@ -1395,7 +1390,6 @@ async function $(t, n) {
 		throw new e(`Failed to ${t}.`, "WebUSBLifecycleFailed", n);
 	}
 }
-//#endregion
 export { lt as BrowserXgecuWebUSB, he as WasmBridge, F as WebUSBProgrammerConnection, n as WebUSBTransferError, t as WebUSBUnavailableError, e as XgecuWebUSBError, c as createAlgorithmXmlProvider, ut as createProgrammer, I as performWebUSBTransfer };
 
 //# sourceMappingURL=index.js.map
