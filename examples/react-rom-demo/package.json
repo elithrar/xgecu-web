@@ -10,15 +10,15 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "@cloudflare/kumo": "^2.20.0",
+    "@cloudflare/kumo": "^2.22.0",
     "@phosphor-icons/react": "^2.1.10",
-    "@types/react": "latest",
+    "@types/react": "^19.3.4",
     "@types/react-dom": "latest",
-    "@vitejs/plugin-react": "latest",
+    "@vitejs/plugin-react": "^6.4.0",
     "react": "latest",
     "react-dom": "latest",
-    "typescript": "latest",
-    "vite": "latest",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6",
     "xgecu-web": "workspace:*"
   }
 }
